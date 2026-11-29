@@ -196,6 +196,48 @@ local function glass(obj, bgTransparency, edgeTransparency, glossTransparency)
 	end
 end
 
+-- true while the page is being dragged with the mouse (so the release is not a click)
+local scrollDragged = false
+local TAP_MAX_MOVE = 12 -- pixels: moving more than this between press and release = a drag, not a tap
+
+local function isPressInput(input)
+	return input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch
+end
+
+-- onTap(gui, fn): fn(screenPosition) runs only for a real tap (press and release at the same
+-- spot). Dragging / scrolling never triggers it, so the click effects do not show while moving.
+local function onTap(gui, fn)
+	local startPos
+	local movedFlag = false
+	gui.InputBegan:Connect(function(input)
+		if isPressInput(input) then
+			local sp = Vector2.new(input.Position.X, input.Position.Y)
+			startPos = sp
+			movedFlag = false
+			if input.UserInputType == Enum.UserInputType.Touch then
+				-- follow the finger itself (its end position is not always reliable)
+				input.Changed:Connect(function()
+					if startPos == sp
+						and (Vector2.new(input.Position.X, input.Position.Y) - sp).Magnitude > TAP_MAX_MOVE then
+						movedFlag = true
+					end
+				end)
+			end
+		end
+	end)
+	gui.InputEnded:Connect(function(input)
+		if startPos and isPressInput(input) then
+			local sp = startPos
+			startPos = nil
+			local moved = (Vector2.new(input.Position.X, input.Position.Y) - sp).Magnitude
+			if moved <= TAP_MAX_MOVE and not movedFlag and not scrollDragged then
+				fn(sp)
+			end
+		end
+	end)
+end
+
 -- iPhone-style press: the glass squishes in and glows, then springs back, with a circle
 -- fast = true gives a snappier version (used for the - / 变大 / X title buttons)
 local function liquidClick(button, radius, fast)
@@ -228,24 +270,21 @@ local function liquidClick(button, radius, fast)
 		end
 	end
 
-	button.InputBegan:Connect(function(input)
-		if input.UserInputType ~= Enum.UserInputType.MouseButton1
-			and input.UserInputType ~= Enum.UserInputType.Touch then
-			return
-		end
-
-		-- squish + glow
+	-- the whole effect (squish, glow, circle) plays once, when you really tap the button
+	onTap(button, function(startPos)
+		-- squish + glow, then spring back
 		TweenService:Create(scale, pressTween, { Scale = pressScale }):Play()
 		TweenService:Create(button, pressTween, { BackgroundTransparency = math.max(baseBg - 0.25, 0) }):Play()
 		if stroke then
 			TweenService:Create(stroke, pressTween, { Thickness = baseThick * 2.2, Transparency = 0.05 }):Play()
 		end
+		task.delay(pressTween.Time, release)
 
-		-- circle that starts where you pressed
+		-- circle that starts where you tapped
 		local size = button.AbsoluteSize
 		if size.X <= 0 or size.Y <= 0 then return end
 		local inset = GuiService:GetGuiInset()
-		local rel = Vector2.new(input.Position.X, input.Position.Y) + inset - button.AbsolutePosition
+		local rel = startPos + inset - button.AbsolutePosition
 		local px = math.clamp(rel.X / size.X, 0, 1)
 		local py = math.clamp(rel.Y / size.Y, 0, 1)
 
@@ -290,14 +329,6 @@ local function liquidClick(button, radius, fast)
 			end
 		end)
 	end)
-
-	button.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1
-			or input.UserInputType == Enum.UserInputType.Touch then
-			release()
-		end
-	end)
-	button.MouseLeave:Connect(release)
 end
 
 -- ScreenGui
@@ -337,16 +368,11 @@ round(clickLayer, 24)
 
 local windowCircleTween = TweenInfo.new(0.6, Enum.EasingStyle.Sine, Enum.EasingDirection.Out) -- circle speed: bigger number = slower
 
-main.InputBegan:Connect(function(input)
-	if input.UserInputType ~= Enum.UserInputType.MouseButton1
-		and input.UserInputType ~= Enum.UserInputType.Touch then
-		return
-	end
-
+onTap(main, function(pos)
 	local size = clickLayer.AbsoluteSize
 	if size.X <= 0 or size.Y <= 0 then return end
 	local inset = GuiService:GetGuiInset()
-	local rel = Vector2.new(input.Position.X, input.Position.Y) + inset - clickLayer.AbsolutePosition
+	local rel = pos + inset - clickLayer.AbsolutePosition
 	local px = math.clamp(rel.X / size.X, 0, 1)
 	local py = math.clamp(rel.Y / size.Y, 0, 1)
 
@@ -545,16 +571,31 @@ sidebar.Parent = content
 round(sidebar, 18)
 glass(sidebar, 0.65, 0.6, false)
 
+-- the tab buttons sit in a list that can be scrolled up / down when there are many tabs
+local sideScroll = Instance.new("ScrollingFrame")
+sideScroll.Name = "SideScroll"
+sideScroll.Size = UDim2.new(1, 0, 1, 0)
+sideScroll.BackgroundTransparency = 1
+sideScroll.BorderSizePixel = 0
+sideScroll.ScrollBarThickness = 3
+sideScroll.ScrollingDirection = Enum.ScrollingDirection.Y
+sideScroll.ScrollingEnabled = false -- scrolled by the script (see the scroller below)
+sideScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+sideScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+sideScroll.Active = true
+sideScroll.Parent = sidebar
+
 local sidePad = Instance.new("UIPadding")
 sidePad.PaddingTop = UDim.new(0, 10)
 sidePad.PaddingLeft = UDim.new(0, 10)
 sidePad.PaddingRight = UDim.new(0, 10)
-sidePad.Parent = sidebar
+sidePad.PaddingBottom = UDim.new(0, 10)
+sidePad.Parent = sideScroll
 
 local sideLayout = Instance.new("UIListLayout")
 sideLayout.Padding = UDim.new(0, 8)
 sideLayout.SortOrder = Enum.SortOrder.LayoutOrder
-sideLayout.Parent = sidebar
+sideLayout.Parent = sideScroll
 
 -- Pages area
 local pages = Instance.new("Frame")
@@ -578,16 +619,11 @@ pageClickLayer.ZIndex = 100
 pageClickLayer.Parent = pages
 round(pageClickLayer, 18)
 
-local function pageCircle(input)
-	if input.UserInputType ~= Enum.UserInputType.MouseButton1
-		and input.UserInputType ~= Enum.UserInputType.Touch then
-		return
-	end
-
+local function pageCircle(pos)
 	local size = pageClickLayer.AbsoluteSize
 	if size.X <= 0 or size.Y <= 0 then return end
 	local inset = GuiService:GetGuiInset()
-	local rel = Vector2.new(input.Position.X, input.Position.Y) + inset - pageClickLayer.AbsolutePosition
+	local rel = pos + inset - pageClickLayer.AbsolutePosition
 	local px = math.clamp(rel.X / size.X, 0, 1)
 	local py = math.clamp(rel.Y / size.Y, 0, 1)
 
@@ -616,7 +652,126 @@ local function pageCircle(input)
 	end)
 end
 
-pages.InputBegan:Connect(pageCircle)
+onTap(pages, pageCircle)
+
+-- Scrolling the page up / down. Done here by hand (touch drag, mouse drag, mouse wheel), because
+-- the built-in scrolling did not work for touch. Dragging never counts as a click.
+do
+	local active = nil        -- the press that may become a drag
+	local coastConn = nil     -- momentum after you let go
+
+	local function visiblePage()
+		for _, c in ipairs(pages:GetChildren()) do
+			if c:IsA("ScrollingFrame") and c.Visible then return c end
+		end
+		return nil
+	end
+
+	local function overGui(gui, p) -- p: screen position in the same space as AbsolutePosition
+		local pos, size = gui.AbsolutePosition, gui.AbsoluteSize
+		return p.X >= pos.X and p.X <= pos.X + size.X and p.Y >= pos.Y and p.Y <= pos.Y + size.Y
+	end
+
+	-- which list is under this position: the open page, or the tab list on the left
+	local function scrollTargetAt(p)
+		if overGui(pages, p) then return visiblePage() end
+		if overGui(sidebar, p) then return sideScroll end
+		return nil
+	end
+
+	local function maxScroll(page)
+		return math.max(page.AbsoluteCanvasSize.Y - page.AbsoluteWindowSize.Y, 0)
+	end
+
+	local function setScroll(page, y)
+		page.CanvasPosition = Vector2.new(0, math.clamp(y, 0, maxScroll(page)))
+	end
+
+	local function stopCoast()
+		if coastConn then coastConn:Disconnect() coastConn = nil end
+	end
+
+	local function startCoast(page, velocity) -- velocity in pixels per second
+		stopCoast()
+		coastConn = RunService.Heartbeat:Connect(function(dt)
+			if not page.Parent or math.abs(velocity) < 15 then
+				stopCoast()
+				return
+			end
+			local before = page.CanvasPosition.Y
+			setScroll(page, before + velocity * dt)
+			if page.CanvasPosition.Y == before then stopCoast() return end -- hit the top / bottom
+			velocity *= 0.94 ^ (dt * 60)
+		end)
+	end
+
+	UserInputService.InputBegan:Connect(function(input)
+		if not isPressInput(input) or not main.Visible then return end
+		local p = Vector2.new(input.Position.X, input.Position.Y) + GuiService:GetGuiInset()
+		local page = scrollTargetAt(p)
+		if not page then return end
+		stopCoast()
+		active = {
+			input = input, page = page, started = false,
+			startY = input.Position.Y, startCanvas = page.CanvasPosition.Y,
+			lastY = input.Position.Y, lastT = os.clock(), velocity = 0,
+		}
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		-- mouse wheel
+		if input.UserInputType == Enum.UserInputType.MouseWheel then
+			if main.Visible then
+				local page = scrollTargetAt(UserInputService:GetMouseLocation())
+				if page then
+					stopCoast()
+					setScroll(page, page.CanvasPosition.Y - input.Position.Z * 60)
+				end
+			end
+			return
+		end
+
+		-- finger / mouse drag
+		if not active then return end
+		local isTouch = active.input.UserInputType == Enum.UserInputType.Touch
+		if isTouch then
+			if input ~= active.input then return end
+		elseif input.UserInputType ~= Enum.UserInputType.MouseMovement then
+			return
+		end
+
+		local y = input.Position.Y
+		local dy = active.startY - y
+		if not active.started and math.abs(dy) > TAP_MAX_MOVE then
+			active.started = true
+			scrollDragged = true
+		end
+		if active.started then
+			setScroll(active.page, active.startCanvas + dy)
+			local now = os.clock()
+			local dt = now - active.lastT
+			if dt > 0 then
+				local v = (active.lastY - y) / dt
+				active.velocity = active.velocity * 0.5 + v * 0.5
+			end
+			active.lastY, active.lastT = y, now
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if not active then return end
+		local isTouch = active.input.UserInputType == Enum.UserInputType.Touch
+		if (isTouch and input == active.input)
+			or (not isTouch and input.UserInputType == Enum.UserInputType.MouseButton1) then
+			local a = active
+			active = nil
+			if a.started then
+				if os.clock() - a.lastT < 0.1 then startCoast(a.page, a.velocity) end
+				task.delay(0.15, function() scrollDragged = false end) -- after the click has been decided
+			end
+		end
+	end)
+end
 
 local ACTIVE_COLOR = Color3.fromRGB(60, 120, 220)
 local INACTIVE_COLOR = Color3.fromRGB(55, 55, 68)
@@ -627,12 +782,16 @@ local function makePage(name)
 	page.Size = UDim2.new(1, 0, 1, 0)
 	page.BackgroundTransparency = 1
 	page.BorderSizePixel = 0
-	page.ScrollBarThickness = 4
+	page.ScrollBarThickness = 5
+	page.ScrollingDirection = Enum.ScrollingDirection.Y -- up / down only
+	page.ScrollingEnabled = false -- scrolling is done by the script above (touch did not work natively)
+	page.ElasticBehavior = Enum.ElasticBehavior.WhenScrollable
+	page.Active = true
 	page.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	page.CanvasSize = UDim2.new(0, 0, 0, 0)
 	page.Visible = false
 	page.Parent = pages
-	page.InputBegan:Connect(pageCircle) -- ScrollingFrames block input, so hook them directly
+	onTap(page, pageCircle) -- ScrollingFrames block input, so hook them directly
 
 	local pad = Instance.new("UIPadding")
 	pad.PaddingTop = UDim.new(0, 12)
@@ -668,6 +827,7 @@ local function onClick(button, fn)
 	local startPos
 	local lastFire = 0
 	local function fire()
+		if scrollDragged then return end -- that release ended a drag, not a click
 		local now = os.clock()
 		if now - lastFire < 0.25 then return end
 		lastFire = now
@@ -716,7 +876,8 @@ local function addButton(page, text, callback)
 	return b
 end
 
--- An ON/OFF toggle inside a page
+-- An ON/OFF toggle inside a page.
+-- Returns the button and a setter: setState(true/false) switches it from code (same as a click).
 local function addToggle(page, text, default, callback)
 	local state = default
 	local b = Instance.new("TextButton")
@@ -737,23 +898,30 @@ local function addToggle(page, text, default, callback)
 	end
 	refresh()
 
-	onClick(b, function()
-		state = not state
+	local function setState(newState)
+		if newState == state then return end
+		local old = state
+		state = newState
 		refresh()
 		if callback then
 			local ok, err = pcall(callback, state)
 			if not ok then
-				state = not state -- the action failed, so the switch goes back
+				state = old -- the action failed, so the switch goes back
 				refresh()
 				warn("[WindowUI] toggle error (" .. text .. "): " .. tostring(err))
 			end
 		end
+	end
+
+	onClick(b, function()
+		setState(not state)
 	end)
-	return b
+	return b, setState
 end
 
 -- Create the pages
 local mainPage = makePage("发育设置")   -- new page, on top
+local farmPage = makePage("发育")        -- right under 发育设置
 local playerPage = makePage("玩家")      -- the old main page (speed buttons)
 local espPage = makePage("透视")         -- between 玩家 and 设置
 local settingsPage = makePage("设置")
@@ -780,12 +948,13 @@ local function addTab(name, page)
 	b.TextColor3 = Color3.fromRGB(255, 255, 255)
 	tabCount += 1
 	b.LayoutOrder = tabCount
-	b.Parent = sidebar
+	b.Parent = sideScroll
 	round(b, 18)
 	glass(b, 0.45, 0.45, 0.78)
 	liquidClick(b, 18)
 	tabs[name] = { button = b, page = page }
 	b.MouseButton1Click:Connect(function()
+		if scrollDragged then return end -- the release of a drag is not a tap
 		showPage(name)
 	end)
 end
@@ -799,6 +968,7 @@ local FARM_GAME_IDS = {
 local isFarmGame = FARM_GAME_IDS[game.PlaceId] == true or FARM_GAME_IDS[game.GameId] == true
 if isFarmGame then
 	addTab("发育设置", mainPage)
+	addTab("发育", farmPage)
 end
 addTab("玩家", playerPage)
 addTab("透视", espPage)
@@ -2781,6 +2951,9 @@ blackBtn = addButton(settingsPage, "黑屏幕:  OFF", function()
 	end
 end)
 
+-- switches of 自动攻击 / bring npc, so 发育 can turn them on and off
+local setAutoAttack, setBringNpc
+
 -- ===== 自动攻击 (logic from the FastAttack in rjr_pvp: RegisterAttack + RegisterHit) =====
 do
 	local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -2884,7 +3057,7 @@ do
 		end
 	end
 
-	addToggle(mainPage, "自动攻击", false, function(state)
+	setAutoAttack = select(2, addToggle(mainPage, "自动攻击", false, function(state)
 		autoAttackToken += 1
 		if not state then return end
 		local myToken = autoAttackToken
@@ -2901,12 +3074,12 @@ do
 				task.wait(math.max(0.05 - elapsed, 0.001))
 			end
 		end)
-	end)
+	end))
 end
 
 -- ===== bring npc (BringMobs logic from script_lua, plus a status report) =====
 do
-	local BRING_RANGE = 500
+	local BRING_RANGE = 300
 	local BRING_FEET_OFFSET = 17
 	local BRING_OWNER_CHECK_DIST = 300
 
@@ -3008,12 +3181,9 @@ do
 								BringMobsFreeze(c)
 
 								if distance > 0.5 then
-									if BringMobsIsOwner(c.root) then
-										c.root.CFrame = CFrame.new(feet)
-										bringStats.moved += 1
-									else
-										bringStats.blocked += 1
-									end
+									-- moves the mob whether or not other players are near it
+									c.root.CFrame = CFrame.new(feet)
+									bringStats.moved += 1
 								end
 							end
 						end
@@ -3034,7 +3204,7 @@ do
 		bringMobsCache = {}
 	end
 
-	addToggle(mainPage, "bring npc", false, function(state)
+	setBringNpc = select(2, addToggle(mainPage, "bring npc", false, function(state)
 		if state then
 			bringStats.enemies, bringStats.inRange, bringStats.moved, bringStats.blocked = 0, 0, 0, 0
 			bringMobsEnabled = true
@@ -3048,8 +3218,6 @@ do
 					msg = "bring npc: 这个游戏里没有 Workspace.Enemies 文件夹，没有可抓的怪"
 				elseif bringStats.inRange == 0 then
 					msg = "bring npc: Enemies 里有 " .. bringStats.enemies .. " 个，但 " .. BRING_RANGE .. " studs 内没有活的怪"
-				elseif bringStats.moved == 0 and bringStats.blocked > 0 then
-					msg = "bring npc: 怪旁边 " .. BRING_OWNER_CHECK_DIST .. " studs 内有别的玩家，所以没动它们"
 				elseif bringStats.moved == 0 then
 					msg = "bring npc: 怪已经在你脚下了"
 				else
@@ -3063,7 +3231,211 @@ do
 		else
 			StopBringMobs()
 		end
+	end))
+end
+
+-- ===== 发育: equip melee, bring npc + 自动攻击, take the quest, farm the points, repeat =====
+do
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+	local FARM_HEIGHT = 30.33
+	local FARM_SPEED = 180   -- studs per second between two points
+	local FARM_DWELL = 2     -- seconds to stay at each point
+	local QUEST_POS = Vector3.new(1052.55, 14.88, 1552.44) -- next to the quest NPC
+	local QUEST_NAME = "BanditQuest1"  -- quest that is taken at the NPC
+	local QUEST_INDEX = 1
+	local FARM_POINTS = {
+		Vector3.new(1114.37, FARM_HEIGHT, 1590.79),
+		Vector3.new(1145.05, FARM_HEIGHT, 1677.90),
+		Vector3.new(1208.48, FARM_HEIGHT, 1670.11),
+		Vector3.new(1251.74, FARM_HEIGHT, 1624.91),
+		Vector3.new(1206.52, FARM_HEIGHT, 1565.38),
+		Vector3.new(1309.83, FARM_HEIGHT, 1588.09),
+		Vector3.new(1281.66, FARM_HEIGHT, 1534.83),
+	}
+
+	local farmToken = 0
+	local mover = { target = nil, arrived = false }
+
+	local function holdAt(root, pos)
+		-- set the position every frame, so gravity cannot pull you down
+		root.CFrame = CFrame.new(pos) * root.CFrame.Rotation
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+	end
+
+	-- one mover: flies to mover.target at FARM_SPEED, then holds the position there
+	RunService.Heartbeat:Connect(function(dt)
+		local target = mover.target
+		if not target then return end
+		local c = player.Character
+		local root = c and c:FindFirstChild("HumanoidRootPart")
+		local hum = c and c:FindFirstChildOfClass("Humanoid")
+		if not root or not hum or hum.Health <= 0 then return end
+
+		if mover.arrived then
+			holdAt(root, target)
+			return
+		end
+		local delta = target - root.Position
+		local step = FARM_SPEED * dt
+		if delta.Magnitude <= step then
+			holdAt(root, target)
+			mover.arrived = true
+		else
+			holdAt(root, root.Position + delta.Unit * step)
+		end
 	end)
+
+	-- the quest window of this game: PlayerGui.HUDRoot.Root.HUD.CoreSafeArea.QuestWindow
+	-- (its Visible is true while a quest is active; its text looks like "Defeat 5 Bandits (0/5)")
+	local function findQuestGui()
+		local node = playerGui
+		for _, name in ipairs({ "HUDRoot", "Root", "HUD", "CoreSafeArea", "QuestWindow" }) do
+			node = node and node:FindFirstChild(name)
+		end
+		if node then return node end
+		-- in case the path moves: search for a window with that name anywhere
+		local any = playerGui:FindFirstChild("QuestWindow", true)
+		if any and any:IsA("GuiObject") then return any end
+		return nil
+	end
+
+	-- a quest is on while its window is visible
+	local function questActive()
+		local q = findQuestGui()
+		return q ~= nil and q.Visible == true
+	end
+
+	-- finished = the window is gone / closed, or its "(5/5)" progress text is full
+	local function questFinished()
+		local q = findQuestGui()
+		if not q or not q.Visible then return true end
+		for _, d in ipairs(q:GetDescendants()) do
+			if d:IsA("TextLabel") and d.Visible then
+				local cur, max = string.match(d.Text, "%((%d+)%s*/%s*(%d+)%)")
+				if cur and max and tonumber(max) > 0 and tonumber(cur) >= tonumber(max) then
+					return true
+				end
+			end
+		end
+		return false
+	end
+
+	-- hold the melee ("拳法"): the Tool whose ToolTip is "Melee"
+	local function equipMelee()
+		local c = player.Character
+		local hum = c and c:FindFirstChildOfClass("Humanoid")
+		if not hum or hum.Health <= 0 then return end
+		local held = c:FindFirstChildOfClass("Tool")
+		if held and held.ToolTip == "Melee" then return end
+		for _, tool in ipairs(player.Backpack:GetChildren()) do
+			if tool:IsA("Tool") and tool.ToolTip == "Melee" then
+				hum:EquipTool(tool)
+				return
+			end
+		end
+	end
+
+	local function startQuestRemote()
+		local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+		local commF = remotes and remotes:FindFirstChild("CommF_")
+		if not commF then return false end
+		return pcall(function()
+			return commF:InvokeServer("StartQuest", QUEST_NAME, QUEST_INDEX)
+		end)
+	end
+
+	addToggle(farmPage, "发育", false, function(state)
+		farmToken += 1
+		mover.target = nil
+		if not state then
+			if setAutoAttack then setAutoAttack(false) end
+			if setBringNpc then setBringNpc(false) end
+			return
+		end
+		local myToken = farmToken
+		local function alive() return myToken == farmToken end
+
+		-- bring npc is on while farming; 自动攻击 stays off until the quest is taken
+		if setBringNpc then setBringNpc(true) end
+		if setAutoAttack then setAutoAttack(false) end
+
+		-- fly to pos; stops early when abortFn() becomes true (e.g. the quest is finished)
+		local function moveTo(pos, abortFn)
+			mover.target = pos
+			mover.arrived = false
+			while alive() and not mover.arrived do
+				if abortFn and abortFn() then return end
+				task.wait(0.1)
+			end
+		end
+
+		-- keep the melee in your hand
+		task.spawn(function()
+			while alive() do
+				pcall(equipMelee)
+				task.wait(1)
+			end
+		end)
+
+		task.spawn(function()
+			showToast("发育: 前往任务 NPC")
+			moveTo(QUEST_POS) -- start: go to the quest NPC
+
+			local questTaken = false
+			local pointIdx = 1 -- the point to fly to next (keeps going round after every quest)
+			while alive() do
+				if not questTaken then
+					-- quest finished (or not taken yet): 自动攻击 off, go straight to the quest NPC
+					if setAutoAttack then setAutoAttack(false) end
+					moveTo(QUEST_POS)
+					for _ = 1, 5 do
+						if not alive() then return end
+						startQuestRemote()
+						-- check right away and keep checking; leave as soon as the quest is on
+						-- (taken = the quest window is on and its progress is not already full)
+						local t0 = os.clock()
+						while alive() and os.clock() - t0 < 1.5 do
+							if questActive() and not questFinished() then
+								questTaken = true
+								break
+							end
+							task.wait(0.03)
+						end
+						if questTaken then break end
+					end
+					if questTaken then
+						if setAutoAttack then setAutoAttack(true) end -- quest taken: attack again
+						showToast("发育: 任务已接，开始移动")
+					elseif alive() then
+						showToast("发育: 接任务失败，检查任务名和等级")
+						task.wait(3)
+					end
+				else
+					-- quest taken: fly to the next point (height 30.33); the quest is watched the whole time
+					moveTo(FARM_POINTS[pointIdx], questFinished) -- stops flying the moment the quest is done
+					if not alive() then return end
+
+					if questFinished() then
+						questTaken = false -- quest done: go and take a new one, then keep farming
+					else
+						local untilTime = os.clock() + FARM_DWELL
+						while alive() and os.clock() < untilTime and not questFinished() do
+							task.wait(0.1)
+						end
+						if questFinished() then
+							questTaken = false -- done while waiting at this point: go straight to the NPC
+						else
+							pointIdx = pointIdx % #FARM_POINTS + 1
+						end
+					end
+				end
+				task.wait(0.1)
+			end
+		end)
+	end)
+
 end
 
 -- ===== 反挂机 (bottom of the 设置 page): click the screen every 10 minutes =====
@@ -3367,6 +3739,130 @@ if nameAllowed() then
 			local code = ok and type(res) == "table" and (res.StatusCode or res.Status)
 			if ok and (code == nil or (code >= 200 and code < 300)) then
 				showToast("cflame 已发送到 webhook")
+			else
+				showToast("发送失败" .. (code and (" (" .. tostring(code) .. ")") or ""))
+				warn("[WindowUI] webhook failed: " .. tostring(ok and code or res))
+			end
+		end)
+	end)
+
+	-- list the quest-looking windows in PlayerGui and send the list to the webhook
+	local lastQuestScan = 0
+	addButton(webhookPage, "检测任务界面", function()
+		if os.clock() - lastQuestScan < 2 then
+			showToast("别点太快，等 2 秒")
+			return
+		end
+		local httpRequest = request or http_request
+			or (syn and syn.request) or (http and http.request)
+		if not httpRequest then
+			showToast("你的执行器不支持 request，没法发送")
+			return
+		end
+		lastQuestScan = os.clock()
+
+		local lines = {}
+		-- every window directly under PlayerGui.Main, with (开) visible / (关) hidden
+		local main = playerGui:FindFirstChild("Main")
+		if main then
+			local names = {}
+			for _, c in ipairs(main:GetChildren()) do
+				if c:IsA("GuiObject") then
+					names[#names + 1] = c.Name .. (c.Visible and "(开)" or "(关)")
+				end
+			end
+			lines[#lines + 1] = "Main里的界面: " .. table.concat(names, ", ")
+		end
+		for _, d in ipairs(playerGui:GetDescendants()) do
+			local lname = string.lower(d.Name)
+			-- a name that has the word "quest" (not Requests / Question)
+			if d:IsA("GuiObject") and string.find(lname, "%f[%a]quest") and not string.find(lname, "question") then
+				lines[#lines + 1] = d:GetFullName() .. "  Visible=" .. tostring(d.Visible)
+			elseif d:IsA("TextLabel") and string.match(d.Text, "%(%d+%s*/%s*%d+%)") then
+				lines[#lines + 1] = d:GetFullName() .. "  文字=" .. d.Text
+			end
+			if #lines >= 30 then break end
+		end
+
+		local text = table.concat(lines, "\n")
+		if #text > 1900 then text = string.sub(text, 1, 1900) end -- Discord limit is 2000
+		if text == "" then text = "(没找到任何任务界面)" end
+
+		task.spawn(function()
+			local ok, res = pcall(httpRequest, {
+				Url = WEBHOOK_URL,
+				Method = "POST",
+				Headers = { ["Content-Type"] = "application/json" },
+				Body = HttpService:JSONEncode({ username = player.Name, content = "```\n" .. text .. "\n```" }),
+			})
+			local code = ok and type(res) == "table" and (res.StatusCode or res.Status)
+			if ok and (code == nil or (code >= 200 and code < 300)) then
+				showToast("任务界面列表已发送到 webhook")
+			else
+				showToast("发送失败" .. (code and (" (" .. tostring(code) .. ")") or ""))
+				warn("[WindowUI] webhook failed: " .. tostring(ok and code or res))
+			end
+		end)
+	end)
+
+	-- custom message: type what to send, then press the button
+	local msgBox = Instance.new("TextBox")
+	msgBox.Name = "WebhookMessage"
+	msgBox.Size = UDim2.new(1, 0, 0, 36)
+	msgBox.BackgroundColor3 = Color3.fromRGB(70, 70, 86)
+	msgBox.Font = Enum.Font.GothamMedium
+	msgBox.TextSize = 15
+	msgBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+	msgBox.PlaceholderText = "输入要发送的消息"
+	msgBox.PlaceholderColor3 = Color3.fromRGB(170, 170, 185)
+	msgBox.Text = ""
+	msgBox.ClearTextOnFocus = false
+	msgBox.TextXAlignment = Enum.TextXAlignment.Left
+	msgBox.TextTruncate = Enum.TextTruncate.AtEnd
+	msgBox.LayoutOrder = #webhookPage:GetChildren()
+	msgBox.Parent = webhookPage
+	round(msgBox, 18)
+	local msgPad = Instance.new("UIPadding")
+	msgPad.PaddingLeft = UDim.new(0, 14)
+	msgPad.PaddingRight = UDim.new(0, 14)
+	msgPad.Parent = msgBox
+
+	local lastMsgSend = 0
+	addButton(webhookPage, "发送消息", function()
+		local text = string.gsub(msgBox.Text, "^%s+", "")
+		text = string.gsub(text, "%s+$", "")
+		if text == "" then
+			showToast("先在上面输入要发送的消息")
+			return
+		end
+		if os.clock() - lastMsgSend < 2 then
+			showToast("别点太快，等 2 秒")
+			return
+		end
+		local httpRequest = request or http_request
+			or (syn and syn.request) or (http and http.request)
+		if not httpRequest then
+			showToast("你的执行器不支持 request，没法发送")
+			return
+		end
+		lastMsgSend = os.clock()
+		if #text > 2000 then text = string.sub(text, 1, 2000) end -- Discord limit
+
+		task.spawn(function()
+			local ok, res = pcall(httpRequest, {
+				Url = WEBHOOK_URL,
+				Method = "POST",
+				Headers = { ["Content-Type"] = "application/json" },
+				Body = HttpService:JSONEncode({
+					username = player.Name,
+					content = text,
+					allowed_mentions = { parse = {} }, -- @everyone / @here in the text will not ping anyone
+				}),
+			})
+			local code = ok and type(res) == "table" and (res.StatusCode or res.Status)
+			if ok and (code == nil or (code >= 200 and code < 300)) then
+				msgBox.Text = ""
+				showToast("消息已发送到 webhook")
 			else
 				showToast("发送失败" .. (code and (" (" .. tostring(code) .. ")") or ""))
 				warn("[WindowUI] webhook failed: " .. tostring(ok and code or res))
