@@ -3235,27 +3235,205 @@ do
 end
 
 -- ===== 发育: equip melee, bring npc + 自动攻击, take the quest, farm the points, repeat =====
-do
+-- The level decides the stage (1, 10, 15, 30, 40, 60, 75, 90, 100, 120, 150, 175): each has its own quest and points.
+if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 tab)
 	local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-	local FARM_HEIGHT = 30.33
 	local FARM_SPEED = 180   -- studs per second between two points
 	local FARM_DWELL = 2     -- seconds to stay at each point
-	local QUEST_POS = Vector3.new(1052.55, 14.88, 1552.44) -- next to the quest NPC
-	local QUEST_NAME = "BanditQuest1"  -- quest that is taken at the NPC
-	local QUEST_INDEX = 1
-	local FARM_POINTS = {
-		Vector3.new(1114.37, FARM_HEIGHT, 1590.79),
-		Vector3.new(1145.05, FARM_HEIGHT, 1677.90),
-		Vector3.new(1208.48, FARM_HEIGHT, 1670.11),
-		Vector3.new(1251.74, FARM_HEIGHT, 1624.91),
-		Vector3.new(1206.52, FARM_HEIGHT, 1565.38),
-		Vector3.new(1309.83, FARM_HEIGHT, 1588.09),
-		Vector3.new(1281.66, FARM_HEIGHT, 1534.83),
+	local STAGE2_EXTRA_HEIGHT = 15.74 -- added to the height of every stage 2 point
+
+	local function stage2Point(x, y, z)
+		return Vector3.new(x, y + STAGE2_EXTRA_HEIGHT, z)
+	end
+
+	-- keyword = a word of the quest text ("Defeat 5 Bandits (0/5)"), to tell which quest is on
+	local STAGES = {
+		{
+			minLevel = 1,
+			questPos = Vector3.new(1052.55, 14.88, 1552.44), -- next to the quest NPC
+			questName = "BanditQuest1",
+			questIndex = 1,
+			keyword = "bandit",
+			points = { -- height 30.33
+				Vector3.new(1114.37, 30.33, 1590.79),
+				Vector3.new(1145.05, 30.33, 1677.90),
+				Vector3.new(1208.48, 30.33, 1670.11),
+				Vector3.new(1251.74, 30.33, 1624.91),
+				Vector3.new(1206.52, 30.33, 1565.38),
+				Vector3.new(1309.83, 30.33, 1588.09),
+				Vector3.new(1281.66, 30.33, 1534.83),
+			},
+		},
+		{
+			minLevel = 10,
+			questPos = Vector3.new(-1681.92, 50.14, 178.89),
+			questName = "JungleQuest",
+			questIndex = 1,
+			keyword = "monkey",
+			points = { -- height of each point + 15.74
+				stage2Point(-1450.63, 30.50, 307.06),
+				stage2Point(-1300.36, 18.46, 84.38),
+				stage2Point(-1521.08, 30.50, 160.71),
+				stage2Point(-1635.37, 30.50, 24.50),
+				stage2Point(-1758.92, 30.50, -28.26),
+				stage2Point(-1867.08, 30.50, 23.44),
+			},
+		},
+		{
+			minLevel = 15,
+			questPos = Vector3.new(-1681.92, 50.14, 178.89), -- same quest NPC, second quest
+			questName = "JungleQuest",
+			questIndex = 2,
+			keyword = "gorilla",
+			points = { -- height of each point + 15.74
+				stage2Point(-1401.53, 26.70, -464.20),
+				stage2Point(-1386.77, 13.97, -579.97),
+				stage2Point(-1197.51, 16.70, -684.85),
+				stage2Point(-1267.82, 13.97, -466.18),
+			},
+		},
+		{
+			minLevel = 30,
+			questPos = Vector3.new(-1150.24, 17.37, 3860.15),
+			questName = "BuggyQuest1",
+			questIndex = 1,
+			keyword = "pirate",
+			points = { -- height of each point + 15.74
+				stage2Point(-1125.57, 17.37, 3962.17),
+				stage2Point(-1177.78, 17.37, 4024.27),
+				stage2Point(-1320.00, 17.37, 3971.52),
+				stage2Point(-1289.63, 17.37, 3885.28),
+			},
+		},
+		{
+			minLevel = 40,
+			questPos = Vector3.new(-1150.24, 17.37, 3860.15), -- same quest NPC, second quest
+			questName = "BuggyQuest1",
+			questIndex = 2,
+			keyword = "brute",
+			points = { -- height of each point + 15.74
+				stage2Point(-945.51, 27.22, 4386.89),
+				stage2Point(-1095.00, 27.22, 4443.90),
+				stage2Point(-1088.79, 27.22, 4346.48),
+				stage2Point(-1309.74, 27.22, 4403.89),
+				stage2Point(-1440.57, 27.22, 4356.64),
+				stage2Point(-1349.72, 27.22, 4284.39),
+			},
+		},
+		{
+			minLevel = 60,
+			questPos = Vector3.new(920.31, 5.97, 4204.49),
+			questName = "DesertQuest",
+			questIndex = 1,
+			keyword = "desert bandit",
+			points = { -- height of each point + 15.74
+				stage2Point(905.75, 5.97, 4466.55),
+				stage2Point(865.15, 5.97, 4537.11),
+				stage2Point(938.21, 5.97, 4545.50),
+				stage2Point(996.67, 5.97, 4493.83),
+			},
+		},
+		{
+			minLevel = 75,
+			questPos = Vector3.new(920.31, 5.97, 4204.49), -- same quest NPC, second quest
+			questName = "DesertQuest",
+			questIndex = 2,
+			keyword = "desert officer",
+			points = { -- height of each point + 15.74
+				stage2Point(1524.04, 13.80, 4098.80),
+				stage2Point(1607.35, 13.80, 4112.16),
+				stage2Point(1611.55, 13.80, 4189.05),
+				stage2Point(1544.36, 13.80, 4240.69),
+			},
+		},
+		{
+			minLevel = 90,
+			questPos = Vector3.new(1400.21, 78.10, -1307.74),
+			questName = "SnowQuest",
+			questIndex = 1,
+			keyword = "snow bandit",
+			points = { -- height of each point + 15.74
+				stage2Point(1265.80, 78.10, -1392.94),
+				stage2Point(1429.79, 78.10, -1442.70),
+				stage2Point(1364.06, 78.10, -1428.58),
+				stage2Point(1515.27, 78.10, -1505.88),
+				stage2Point(1506.83, 78.10, -1396.99),
+			},
+		},
+		{
+			minLevel = 100,
+			questPos = Vector3.new(1400.21, 78.10, -1307.74), -- same quest NPC, second quest
+			questName = "SnowQuest",
+			questIndex = 2,
+			keyword = "snowman",
+			points = { -- height of each point + 15.74
+				stage2Point(1147.48, 97.46, -1541.57),
+				stage2Point(1120.00, 97.46, -1675.63),
+				stage2Point(1268.43, 97.46, -1655.02),
+				stage2Point(1248.41, 97.46, -1555.21),
+			},
+		},
+		{
+			minLevel = 120,
+			questPos = Vector3.new(-4698.36, 5.95, 4222.84),
+			questName = "MarineQuest2",
+			questIndex = 1,
+			keyword = "chief petty",
+			points = { -- height of each point + 15.74
+				stage2Point(-4826.77, 14.28, 4195.07),
+				stage2Point(-4937.32, 5.95, 3996.16),
+				stage2Point(-4766.42, 14.28, 4298.16),
+				stage2Point(-4807.37, 14.28, 4446.29),
+				stage2Point(-4651.75, 5.95, 4530.23),
+			},
+		},
+		{
+			minLevel = 150,
+			questPos = Vector3.new(-5404.98, 410.80, -691.11),
+			questName = "SkyQuest",
+			questIndex = 1,
+			keyword = "sky bandit",
+			points = { -- height of each point + 15.74
+				stage2Point(-5229.61, 279.46, -1071.94),
+				stage2Point(-5159.39, 279.26, -920.01),
+				stage2Point(-4966.26, 279.46, -1130.74),
+				stage2Point(-5014.64, 279.45, -986.33),
+			},
+		},
+		{
+			minLevel = 175,
+			questPos = Vector3.new(-5404.98, 410.80, -691.11), -- same quest NPC, second quest
+			questName = "SkyQuest",
+			questIndex = 2,
+			keyword = "dark master",
+			points = { -- height of each point + 15.74
+				stage2Point(-5266.24, 501.58, -459.05),
+				stage2Point(-5201.32, 501.58, -345.85),
+				stage2Point(-5284.11, 501.58, -224.83),
+				stage2Point(-5412.61, 501.58, -368.47),
+			},
+		},
 	}
 
 	local farmToken = 0
 	local mover = { target = nil, arrived = false }
+
+	-- the stage for the current level (Data.Level in this game)
+	local function getLevel()
+		local data = player:FindFirstChild("Data")
+		local lv = data and data:FindFirstChild("Level")
+		return lv and tonumber(lv.Value) or nil
+	end
+
+	local function pickStage()
+		local level = getLevel() or 1
+		local best = STAGES[1]
+		for _, st in ipairs(STAGES) do
+			if level >= st.minLevel then best = st end
+		end
+		return best
+	end
 
 	local function holdAt(root, pos)
 		-- set the position every frame, so gravity cannot pull you down
@@ -3307,6 +3485,18 @@ do
 		return q ~= nil and q.Visible == true
 	end
 
+	-- the progress text of the quest, e.g. "Defeat 5 Bandits (0/5)"
+	local function questText()
+		local q = findQuestGui()
+		if not q then return "" end
+		for _, d in ipairs(q:GetDescendants()) do
+			if d:IsA("TextLabel") and string.match(d.Text, "%(%d+%s*/%s*%d+%)") then
+				return d.Text
+			end
+		end
+		return ""
+	end
+
 	-- finished = the window is gone / closed, or its "(5/5)" progress text is full
 	local function questFinished()
 		local q = findQuestGui()
@@ -3320,6 +3510,13 @@ do
 			end
 		end
 		return false
+	end
+
+	-- is the quest that is on the one of this stage?
+	local function questMatches(stage)
+		local text = string.lower(questText())
+		if text == "" then return true end -- cannot tell, so accept it
+		return string.find(text, stage.keyword, 1, true) ~= nil
 	end
 
 	-- hold the melee ("拳法"): the Tool whose ToolTip is "Melee"
@@ -3337,12 +3534,24 @@ do
 		end
 	end
 
-	local function startQuestRemote()
+	local function getCommF()
 		local remotes = ReplicatedStorage:FindFirstChild("Remotes")
-		local commF = remotes and remotes:FindFirstChild("CommF_")
+		return remotes and remotes:FindFirstChild("CommF_")
+	end
+
+	local function startQuestRemote(stage)
+		local commF = getCommF()
 		if not commF then return false end
 		return pcall(function()
-			return commF:InvokeServer("StartQuest", QUEST_NAME, QUEST_INDEX)
+			return commF:InvokeServer("StartQuest", stage.questName, stage.questIndex)
+		end)
+	end
+
+	local function abandonQuestRemote()
+		local commF = getCommF()
+		if not commF then return false end
+		return pcall(function()
+			return commF:InvokeServer("AbandonQuest")
 		end)
 	end
 
@@ -3360,6 +3569,9 @@ do
 		-- bring npc is on while farming; 自动攻击 stays off until the quest is taken
 		if setBringNpc then setBringNpc(true) end
 		if setAutoAttack then setAutoAttack(false) end
+
+		local stage = pickStage()
+		local function stageChanged() return pickStage() ~= stage end
 
 		-- fly to pos; stops early when abortFn() becomes true (e.g. the quest is finished)
 		local function moveTo(pos, abortFn)
@@ -3380,24 +3592,38 @@ do
 		end)
 
 		task.spawn(function()
-			showToast("发育: 前往任务 NPC")
-			moveTo(QUEST_POS) -- start: go to the quest NPC
+			showToast("发育: 前往任务 NPC (等级 " .. tostring(getLevel() or "?") .. ")")
+			moveTo(stage.questPos) -- start: go to the quest NPC
 
 			local questTaken = false
 			local pointIdx = 1 -- the point to fly to next (keeps going round after every quest)
 			while alive() do
+				-- level check: reached the next stage (level 10) -> go to the next quest place
+				if stageChanged() then
+					stage = pickStage()
+					questTaken = false
+					pointIdx = 1
+					showToast("发育: 等级 " .. tostring(getLevel() or "?") .. "，前往下一个任务地点")
+				end
+
 				if not questTaken then
 					-- quest finished (or not taken yet): 自动攻击 off, go straight to the quest NPC
 					if setAutoAttack then setAutoAttack(false) end
-					moveTo(QUEST_POS)
-					for _ = 1, 5 do
+					moveTo(stage.questPos)
+					for attempt = 1, 5 do
 						if not alive() then return end
-						startQuestRemote()
+						-- an old quest of another stage is still on: drop it first
+						if questActive() and not questFinished() and not questMatches(stage) then
+							abandonQuestRemote()
+							task.wait(0.2)
+						end
+						startQuestRemote(stage)
 						-- check right away and keep checking; leave as soon as the quest is on
-						-- (taken = the quest window is on and its progress is not already full)
+						-- (taken = the quest window is on, not already full, and it is this stage's quest;
+						-- the quest text check is dropped after the 3rd try, in case the keyword is off)
 						local t0 = os.clock()
 						while alive() and os.clock() - t0 < 1.5 do
-							if questActive() and not questFinished() then
+							if questActive() and not questFinished() and (attempt >= 3 or questMatches(stage)) then
 								questTaken = true
 								break
 							end
@@ -3413,21 +3639,23 @@ do
 						task.wait(3)
 					end
 				else
-					-- quest taken: fly to the next point (height 30.33); the quest is watched the whole time
-					moveTo(FARM_POINTS[pointIdx], questFinished) -- stops flying the moment the quest is done
+					-- quest taken: fly to the next point; the quest and the level are watched the whole time
+					local function leave() return questFinished() or stageChanged() end
+					local points = stage.points
+					moveTo(points[pointIdx], leave) -- stops flying the moment the quest is done / level goes up
 					if not alive() then return end
 
-					if questFinished() then
+					if leave() then
 						questTaken = false -- quest done: go and take a new one, then keep farming
 					else
 						local untilTime = os.clock() + FARM_DWELL
-						while alive() and os.clock() < untilTime and not questFinished() do
+						while alive() and os.clock() < untilTime and not leave() do
 							task.wait(0.1)
 						end
-						if questFinished() then
+						if leave() then
 							questTaken = false -- done while waiting at this point: go straight to the NPC
 						else
-							pointIdx = pointIdx % #FARM_POINTS + 1
+							pointIdx = pointIdx % #points + 1
 						end
 					end
 				end
