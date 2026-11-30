@@ -355,26 +355,32 @@ glass(main, 0.4, 0.35, 0.88)
 local mainScale = Instance.new("UIScale") -- used for the pop open/close animation
 mainScale.Parent = main
 
--- Circle when you click anywhere on the window (same as the button circle, but faster)
-local clickLayer = Instance.new("Frame") -- clipping Frame, much cheaper than a CanvasGroup
-clickLayer.ClipsDescendants = true
-clickLayer.Name = "ClickCircle"
-clickLayer.Size = UDim2.new(1, 0, 1, 0)
-clickLayer.BackgroundTransparency = 1
-clickLayer.Active = false
-clickLayer.ZIndex = 100
-clickLayer.Parent = main
-round(clickLayer, 24)
-
+-- Circle when you click anywhere on the window (same as the button circle, but faster).
+-- The layer is a CanvasGroup, so the circle follows the ROUND corners of the window (a normal Frame only
+-- clips with square corners). It is created when a circle starts and removed when the last one is done.
 local windowCircleTween = TweenInfo.new(0.6, Enum.EasingStyle.Sine, Enum.EasingDirection.Out) -- circle speed: bigger number = slower
+local clickLayer, clickCount = nil, 0
 
 onTap(main, function(pos)
-	local size = clickLayer.AbsoluteSize
+	local size = main.AbsoluteSize
 	if size.X <= 0 or size.Y <= 0 then return end
 	local inset = GuiService:GetGuiInset()
-	local rel = pos + inset - clickLayer.AbsolutePosition
+	local rel = pos + inset - main.AbsolutePosition
 	local px = math.clamp(rel.X / size.X, 0, 1)
 	local py = math.clamp(rel.Y / size.Y, 0, 1)
+
+	if not clickLayer then
+		clickLayer = Instance.new("CanvasGroup")
+		clickLayer.Name = "ClickCircle"
+		clickLayer.Size = UDim2.new(1, 0, 1, 0)
+		clickLayer.BackgroundTransparency = 1
+		clickLayer.Active = false
+		clickLayer.ZIndex = 100
+		clickLayer.Parent = main
+		round(clickLayer, 24)
+	end
+	local myLayer = clickLayer
+	clickCount += 1
 
 	local circle = Instance.new("Frame")
 	circle.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -384,7 +390,7 @@ onTap(main, function(pos)
 	circle.BackgroundTransparency = 0.45
 	circle.BorderSizePixel = 0
 	circle.Active = false
-	circle.Parent = clickLayer
+	circle.Parent = myLayer
 
 	local cc = Instance.new("UICorner")
 	cc.CornerRadius = UDim.new(1, 0)
@@ -398,6 +404,11 @@ onTap(main, function(pos)
 	t:Play()
 	t.Completed:Connect(function()
 		circle:Destroy()
+		clickCount -= 1
+		if clickCount <= 0 and clickLayer == myLayer then
+			clickLayer = nil
+			myLayer:Destroy()
+		end
 	end)
 end)
 
@@ -608,24 +619,29 @@ pages.Parent = content
 round(pages, 18)
 glass(pages, 0.65, 0.6, 0.88)
 
--- Circle when you click anywhere on the page area (same effect as the window click)
-local pageClickLayer = Instance.new("Frame") -- clipping Frame, much cheaper than a CanvasGroup
-pageClickLayer.ClipsDescendants = true
-pageClickLayer.Name = "PageClickCircle"
-pageClickLayer.Size = UDim2.new(1, 0, 1, 0)
-pageClickLayer.BackgroundTransparency = 1
-pageClickLayer.Active = false
-pageClickLayer.ZIndex = 100
-pageClickLayer.Parent = pages
-round(pageClickLayer, 18)
+-- Circle when you click anywhere on the page area (same effect as the window click, round corners too)
+local pageClickLayer, pageClickCount = nil, 0
 
 local function pageCircle(pos)
-	local size = pageClickLayer.AbsoluteSize
+	local size = pages.AbsoluteSize
 	if size.X <= 0 or size.Y <= 0 then return end
 	local inset = GuiService:GetGuiInset()
-	local rel = pos + inset - pageClickLayer.AbsolutePosition
+	local rel = pos + inset - pages.AbsolutePosition
 	local px = math.clamp(rel.X / size.X, 0, 1)
 	local py = math.clamp(rel.Y / size.Y, 0, 1)
+
+	if not pageClickLayer then
+		pageClickLayer = Instance.new("CanvasGroup") -- follows the round corners of the page area
+		pageClickLayer.Name = "PageClickCircle"
+		pageClickLayer.Size = UDim2.new(1, 0, 1, 0)
+		pageClickLayer.BackgroundTransparency = 1
+		pageClickLayer.Active = false
+		pageClickLayer.ZIndex = 100
+		pageClickLayer.Parent = pages
+		round(pageClickLayer, 18)
+	end
+	local myLayer = pageClickLayer
+	pageClickCount += 1
 
 	local circle = Instance.new("Frame")
 	circle.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -635,7 +651,7 @@ local function pageCircle(pos)
 	circle.BackgroundTransparency = 0.45
 	circle.BorderSizePixel = 0
 	circle.Active = false
-	circle.Parent = pageClickLayer
+	circle.Parent = myLayer
 
 	local cc = Instance.new("UICorner")
 	cc.CornerRadius = UDim.new(1, 0)
@@ -649,6 +665,11 @@ local function pageCircle(pos)
 	t:Play()
 	t.Completed:Connect(function()
 		circle:Destroy()
+		pageClickCount -= 1
+		if pageClickCount <= 0 and pageClickLayer == myLayer then
+			pageClickLayer = nil
+			myLayer:Destroy()
+		end
 	end)
 end
 
@@ -920,8 +941,10 @@ local function addToggle(page, text, default, callback)
 end
 
 -- Create the pages
+local noticePage = makePage("公告")    -- very top tab
 local mainPage = makePage("发育设置")   -- new page, on top
 local farmPage = makePage("发育")        -- right under 发育设置
+local prePage = makePage("前置任务")      -- right under 发育
 local playerPage = makePage("玩家")      -- the old main page (speed buttons)
 local espPage = makePage("透视")         -- between 玩家 and 设置
 local settingsPage = makePage("设置")
@@ -931,6 +954,8 @@ local tabs = {}
 local tabCount = 0
 
 local function showPage(name)
+	local pp = pages:FindFirstChild("点数") -- sub-page inside 玩家, not a tab
+	if pp then pp.Visible = false end
 	for tabName, data in pairs(tabs) do
 		local active = (tabName == name)
 		data.page.Visible = active
@@ -964,15 +989,24 @@ local FARM_GAME_IDS = {
 	[2753915549] = true,
 	[7449423635] = true,
 	[4442272183] = true,
+	[79091703265657] = true,
+	[85211729168715] = true,
 }
 local isFarmGame = FARM_GAME_IDS[game.PlaceId] == true or FARM_GAME_IDS[game.GameId] == true
+addTab("公告", noticePage)
 if isFarmGame then
 	addTab("发育设置", mainPage)
 	addTab("发育", farmPage)
+	addTab("前置任务", prePage)
 end
 addTab("玩家", playerPage)
 addTab("透视", espPage)
 addTab("设置", settingsPage)
+
+-- ===== 前置任务 page =====
+addToggle(prePage, "二海前置", false, function(state)
+	-- empty for now
+end)
 
 -- ===== 发育设置 page: add your buttons to mainPage here =====
 
@@ -1222,6 +1256,84 @@ local function stopFly()
 	if animate then animate.Disabled = false end
 end
 
+-- ===== 水上行走 engine (principle from rjr_pvp: Map.WaterBase-Plane) =====
+-- shared.WindowUI_walkWater.set(true/false): make the water plane thicker (Y 80 -> 112) so you stand on it
+-- shared.WindowUI_flyWater.acquire(key) / release(key): flying switches 水上行走 on before it starts, and off
+-- again afterwards (only if flying switched it on). Kept in `shared` (no new top-level locals).
+do
+	local walkToken = 0
+	local walkOn = false
+	local waterCache = nil
+	local lastDeepSearch = 0
+
+	local function getWaterBase()
+		if waterCache and waterCache.Parent then return waterCache end
+		waterCache = nil
+		local map = workspace:FindFirstChild("Map")
+		local wb = map and map:FindFirstChild("WaterBase-Plane")
+		if not wb and os.clock() - lastDeepSearch > 3 then
+			lastDeepSearch = os.clock() -- the slow search over the whole workspace runs at most every 3 s
+			wb = workspace:FindFirstChild("WaterBase-Plane", true)
+		end
+		waterCache = wb
+		return wb
+	end
+
+	local function setWalk(state)
+		walkToken += 1
+		walkOn = state
+		if not state then
+			pcall(function()
+				local wb = getWaterBase()
+				if wb then wb.Size = Vector3.new(1000, 80, 1000) end
+			end)
+			return
+		end
+		local myToken = walkToken
+		task.spawn(function()
+			local warned = false
+			local startTime = os.clock()
+			while myToken == walkToken do
+				local ok, wb = pcall(getWaterBase)
+				if ok and wb then
+					pcall(function()
+						wb.CanCollide = true
+						wb.Size = Vector3.new(1000, 112, 1000)
+					end)
+				elseif not warned and os.clock() - startTime > 1 then
+					warned = true
+					local toast = shared.WindowUI_toast -- showToast is defined further down
+					if toast then toast("水上行走: 找不到水面 (WaterBase-Plane)，这个地图可能没有") end
+				end
+				task.wait(0.2)
+			end
+		end)
+	end
+	shared.WindowUI_walkWater = { set = setWalk, isOn = function() return walkOn end }
+
+	-- who is flying right now ("fly" = 飞行开关, "mover" = auto fly to a point)
+	local sources = {}
+	local autoOn = false
+	local function applyWalk(state)
+		local sw = shared.WindowUI_walkSwitch -- the 水上行走 button (only in the farm games)
+		if sw then sw(state) else setWalk(state) end
+	end
+	local function update()
+		local any = next(sources) ~= nil
+		if any and not walkOn and not autoOn then
+			autoOn = true
+			applyWalk(true)
+		elseif not any and autoOn then
+			autoOn = false
+			applyWalk(false)
+		end
+	end
+	shared.WindowUI_flyWater = {
+		acquire = function(key) sources[key] = true; update() end,
+		release = function(key) sources[key] = nil; update() end,
+	}
+end
+
 local function startFly()
 	if flyConn then return end
 	local char = player.Character
@@ -1278,13 +1390,17 @@ player.CharacterAdded:Connect(function()
 	end
 end)
 
--- Under the jump height: fly on/off
+local setNoclipSwitch -- filled in below, where the Noclip switch is made
+
+-- Under the jump height: fly on/off (does NOT touch noclip)
 addToggle(playerPage, "飞行开关", false, function(state)
 	flyEnabled = state
 	if state then
+		shared.WindowUI_flyWater.acquire("fly") -- 水上行走 on before flying
 		startFly()
 	else
 		stopFly()
+		shared.WindowUI_flyWater.release("fly")
 	end
 end)
 
@@ -1330,7 +1446,169 @@ player.CharacterAdded:Connect(function()
 end)
 
 -- Under the fly buttons: noclip on/off
-addToggle(playerPage, "Noclip开关", false, setNoclip)
+setNoclipSwitch = select(2, addToggle(playerPage, "Noclip开关", false, function(state)
+	setNoclip(state)
+	-- keep the Noclip switch of the 发育设置 page (farm games only) in step with this one
+	if shared.WindowUI_noclipMirror then shared.WindowUI_noclipMirror(state) end
+end))
+
+-- ===== 玩家 page: 点数 sub-page (opened with the 点数 button next to the 玩家 title) =====
+if isFarmGame then -- only in the farm game ids (same as 发育)
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	-- shown name -> stat name the game uses
+	local STATS = {
+		{ "拳法", "Melee" },
+		{ "血", "Defense" },
+		{ "刀", "Sword" },
+		{ "水果", "Demon Fruit" },
+		{ "枪", "Gun" },
+	}
+	local chosen = {}        -- stat name -> true when picked in the dropdown
+	local autoOn = false     -- the 加点数 switch
+	local loopToken = 0
+
+	local pointsPage = makePage("点数")
+
+	-- a small button on the right of a page title (the circled spot)
+	local function headerButton(page, text, onPress)
+		local header
+		for _, ch in ipairs(page:GetChildren()) do
+			if ch:IsA("TextLabel") and ch.LayoutOrder == 0 then header = ch break end
+		end
+		if not header then return end
+		local b = Instance.new("TextButton")
+		b.AnchorPoint = Vector2.new(0, 0.5)
+		b.Position = UDim2.new(0, math.max(header.TextBounds.X, 40) + 18, 0.5, 0)
+		b.Size = UDim2.new(0, 84, 0, 26)
+		b.BackgroundColor3 = ACTIVE_COLOR
+		b.Text = text
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = 14
+		b.TextColor3 = Color3.fromRGB(255, 255, 255)
+		b.Parent = header
+		round(b, 13)
+		onClick(b, onPress)
+		return b
+	end
+
+	headerButton(playerPage, "点数", function()
+		playerPage.Visible = false
+		pointsPage.Visible = true
+	end)
+	headerButton(pointsPage, "玩家", function()
+		pointsPage.Visible = false
+		playerPage.Visible = true
+	end)
+
+	-- ----- the selecting place: a dropdown with ticks (not buttons that switch) -----
+	local dropBtn = Instance.new("TextButton")
+	dropBtn.Size = UDim2.new(1, 0, 0, 36)
+	dropBtn.BackgroundColor3 = INACTIVE_COLOR
+	dropBtn.Font = Enum.Font.GothamMedium
+	dropBtn.TextSize = 15
+	dropBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	dropBtn.LayoutOrder = 1
+	dropBtn.Parent = pointsPage
+	round(dropBtn, 18)
+	glass(dropBtn, 0.45, 0.45, 0.78)
+	liquidClick(dropBtn, 18)
+
+	local optionsFrame = Instance.new("Frame")
+	optionsFrame.Size = UDim2.new(1, 0, 0, 0)
+	optionsFrame.AutomaticSize = Enum.AutomaticSize.Y
+	optionsFrame.BackgroundTransparency = 1
+	optionsFrame.Visible = false
+	optionsFrame.LayoutOrder = 2
+	optionsFrame.Parent = pointsPage
+	local optLayout = Instance.new("UIListLayout")
+	optLayout.Padding = UDim.new(0, 6)
+	optLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	optLayout.Parent = optionsFrame
+
+	local optionButtons = {}
+	local function refreshDropdown()
+		local names = {}
+		for _, st in ipairs(STATS) do
+			local picked = chosen[st[2]] == true
+			if picked then table.insert(names, st[1]) end
+			local ob = optionButtons[st[2]]
+			if ob then
+				ob.Text = (picked and "✓  " or "      ") .. st[1]
+				ob.BackgroundColor3 = picked and Color3.fromRGB(50, 160, 90) or INACTIVE_COLOR
+			end
+		end
+		local label = #names > 0 and table.concat(names, "、") or "未选择"
+		dropBtn.Text = "加点选择:  " .. label .. (optionsFrame.Visible and "  ▲" or "  ▼")
+	end
+
+	for idx, st in ipairs(STATS) do
+		local ob = Instance.new("TextButton")
+		ob.Size = UDim2.new(1, 0, 0, 32)
+		ob.BackgroundColor3 = INACTIVE_COLOR
+		ob.Font = Enum.Font.GothamMedium
+		ob.TextSize = 14
+		ob.TextColor3 = Color3.fromRGB(255, 255, 255)
+		ob.LayoutOrder = idx
+		ob.Parent = optionsFrame
+		round(ob, 14)
+		optionButtons[st[2]] = ob
+		onClick(ob, function()
+			chosen[st[2]] = (not chosen[st[2]]) or nil
+			refreshDropdown()
+		end)
+	end
+
+	onClick(dropBtn, function()
+		optionsFrame.Visible = not optionsFrame.Visible
+		refreshDropdown()
+	end)
+	refreshDropdown()
+
+	-- ----- the button under it: 加点数 on = add the chosen points automatically, off = add nothing -----
+	local function getPoints()
+		local data = player:FindFirstChild("Data")
+		local pts = data and data:FindFirstChild("Points")
+		return pts and tonumber(pts.Value) or 0
+	end
+
+	local function chosenList()
+		local list = {}
+		for _, st in ipairs(STATS) do
+			if chosen[st[2]] then table.insert(list, st[2]) end
+		end
+		return list
+	end
+
+	addToggle(pointsPage, "加点数", false, function(state)
+		loopToken += 1
+		autoOn = state
+		if not state then return end -- off: nothing is added
+		local myToken = loopToken
+		task.spawn(function()
+			while autoOn and myToken == loopToken do
+				local list = chosenList()
+				local points = getPoints()
+				if #list > 0 and points > 0 then
+					local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+					local commF = remotes and remotes:FindFirstChild("CommF_")
+					if commF then
+						-- several stats picked: split the free points between them
+						local each = math.max(1, math.floor(points / #list))
+						for _, statName in ipairs(list) do
+							if points <= 0 or not autoOn or myToken ~= loopToken then break end
+							local amount = math.min(each, points)
+							pcall(function()
+								commF:InvokeServer("AddPoint", statName, amount)
+							end)
+							points -= amount
+						end
+					end
+				end
+				task.wait(0.5)
+			end
+		end)
+	end)
+end
 
 -- Mode buttons (on the 设置 page): 正常模式 = WindowUI2 effects, 特效模式 = WindowUI effects
 local modeButtons = {}
@@ -1356,7 +1634,7 @@ modeButtons.effects = addButton(settingsPage, "特效模式", function() setMode
 setMode("normal")
 
 -- ===== Confirm box (asks "are you sure?" inside the window) =====
-local function askConfirm(message, onYes)
+local function askConfirm(message, onYes, onNo)
 	local overlay = Instance.new("CanvasGroup") -- dark layer over the whole window
 	overlay.Name = "ConfirmOverlay"
 	overlay.Size = UDim2.new(1, 0, 1, 0)
@@ -1410,7 +1688,7 @@ local function askConfirm(message, onYes)
 	end
 
 	choiceButton("确认", Color3.fromRGB(50, 160, 90), 0, 12, onYes)
-	choiceButton("取消", Color3.fromRGB(110, 110, 125), 0.5, 6, nil)
+	choiceButton("取消", Color3.fromRGB(110, 110, 125), 0.5, 6, onNo)
 end
 
 -- ===== Delta Hider =====
@@ -1555,6 +1833,7 @@ local function showToast(message)
 		end
 	end)
 end
+shared.WindowUI_toast = showToast
 
 -- Settings: hide the Delta icon (asks first)
 local deltaHidden = false
@@ -3209,33 +3488,28 @@ do
 			bringStats.enemies, bringStats.inRange, bringStats.moved, bringStats.blocked = 0, 0, 0, 0
 			bringMobsEnabled = true
 			StartBringMobs()
-
-			-- one report 1.5 seconds later, so you can see why nothing moves
-			task.delay(1.5, function()
-				if not bringMobsEnabled then return end
-				local msg
-				if not bringStats.hasEnemiesFolder then
-					msg = "bring npc: 这个游戏里没有 Workspace.Enemies 文件夹，没有可抓的怪"
-				elseif bringStats.inRange == 0 then
-					msg = "bring npc: Enemies 里有 " .. bringStats.enemies .. " 个，但 " .. BRING_RANGE .. " studs 内没有活的怪"
-				elseif bringStats.moved == 0 then
-					msg = "bring npc: 怪已经在你脚下了"
-				else
-					msg = "bring npc: 范围内 " .. bringStats.inRange .. " 个怪，正在传送"
-				end
-				if not sethiddenproperty then
-					msg = msg .. "（执行器没有 sethiddenproperty，怪可能传不动）"
-				end
-				showToast(msg)
-			end)
 		else
 			StopBringMobs()
 		end
 	end))
+
+	-- ===== 发育设置: Noclip开关 (same switch as the one on the 玩家 page; sits above 水上行走) =====
+	local setNoclipMirror
+	setNoclipMirror = select(2, addToggle(mainPage, "Noclip开关", false, function(state)
+		if setNoclipSwitch then setNoclipSwitch(state) end
+	end))
+	shared.WindowUI_noclipMirror = setNoclipMirror
+
+	-- ===== 发育设置: 水上行走 (sits under 自动攻击 and bring npc; engine is shared.WindowUI_walkWater) =====
+	local setWalkSwitch
+	setWalkSwitch = select(2, addToggle(mainPage, "水上行走", false, function(state)
+		shared.WindowUI_walkWater.set(state)
+	end))
+	shared.WindowUI_walkSwitch = setWalkSwitch -- so flying can switch this button on and off by itself
 end
 
 -- ===== 发育: equip melee, bring npc + 自动攻击, take the quest, farm the points, repeat =====
--- The level decides the stage (1, 10, 15, 30, 40, 60, 75, 90, 100, 120, 150, 175): each has its own quest and points.
+-- The level decides the stage (1, 10, 15, 30, 40, 60, 75, 90, 100, 120, 150, 175, 190, 210, 250, 275, 300, 325, 375, 400, 450, 475, 525, 550, 625, 650): each has its own quest and points.
 if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 tab)
 	local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -3414,6 +3688,198 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 				stage2Point(-5412.61, 501.58, -368.47),
 			},
 		},
+		{
+			minLevel = 190,
+			questPos = Vector3.new(5204.91, 19.62, 736.0),
+			questName = "PrisonerQuest",
+			questIndex = 1,
+			keyword = "prisoner",
+			points = { -- height of each point + 15.74
+				stage2Point(5052.37, 10.39, 568.21),
+				stage2Point(5197.53, 9.57, 413.92),
+				stage2Point(5282.44, 9.57, 392.91),
+				stage2Point(5372.14, 10.39, 463.86),
+				stage2Point(5450.61, 10.39, 506.76),
+			},
+		},
+		{
+			minLevel = 210,
+			questPos = Vector3.new(5204.91, 19.62, 736.0), -- same quest NPC, second quest
+			questName = "PrisonerQuest",
+			questIndex = 2,
+			keyword = "dangerous prisoner",
+			points = { -- height of each point + 15.74
+				stage2Point(5274.37, 19.94, 680.62),
+				stage2Point(5388.52, 19.94, 675.91),
+				stage2Point(5392.6, 19.94, 797.79),
+				stage2Point(5276.56, 19.94, 797.46),
+			},
+		},
+		{
+			minLevel = 250,
+			questPos = Vector3.new(-1346.4, 12.55, -2926.32),
+			questName = "ColosseumQuest",
+			questIndex = 1,
+			keyword = "toga warrior",
+			points = { -- height of each point + 15.74
+				stage2Point(-1536.91, 12.28, -2786.52),
+				stage2Point(-1619.62, 12.28, -2673.38),
+				stage2Point(-1692.13, 12.28, -2634.27),
+				stage2Point(-1829.52, 12.28, -2667.69),
+				stage2Point(-1823.41, 12.28, -2736.07),
+			},
+		},
+		{
+			minLevel = 275,
+			questPos = Vector3.new(-1346.4, 12.55, -2926.32), -- same quest NPC, second quest
+			questName = "ColosseumQuest",
+			questIndex = 2,
+			keyword = "gladiator",
+			points = { -- height of each point + 15.74
+				stage2Point(-1117.5, 12.28, -3013.79),
+				stage2Point(-1255.96, 12.28, -3061.62),
+				stage2Point(-1239.75, 12.28, -3237.94),
+				stage2Point(-1145.65, 12.28, -3330.58),
+				stage2Point(-1209.63, 12.28, -3380.41),
+			},
+		},
+		{
+			minLevel = 300,
+			questPos = Vector3.new(-5318.07, 18.54, 8485.59),
+			questName = "MagmaQuest",
+			questIndex = 1,
+			keyword = "military soldier",
+			points = { -- height of each point + 15.74
+				stage2Point(-5270.47, 18.54, 8548.07),
+				stage2Point(-5341.61, 18.54, 8628.83),
+				stage2Point(-5411.45, 18.54, 8424.49),
+				stage2Point(-5654.39, 18.54, 8325.09),
+			},
+		},
+		{
+			minLevel = 325,
+			questPos = Vector3.new(-5318.07, 18.54, 8485.59), -- same quest NPC, second quest
+			questName = "MagmaQuest",
+			questIndex = 2,
+			keyword = "military spy",
+			points = { -- height of each point + 15.74
+				stage2Point(-5922.76, 77.39, 8735.72),
+				stage2Point(-5764.28, 77.39, 8817.35),
+				stage2Point(4040.57, 2.09, -1814.77),
+				stage2Point(4046.51, -3.99, -1800.98),
+			},
+		},
+		{
+			minLevel = 375,
+			questPos = Vector3.new(60912.77, 25.01, 1443.2),
+			questName = "FishmanQuest",
+			questIndex = 1,
+			keyword = "fishman warrior",
+			preSteps = { -- go here first (only when you are far from the quest NPC)
+				{ pos = Vector3.new(61403.95, 25.01, 1632.32) },
+			},
+			points = { -- height of each point + 15.74
+				stage2Point(60823.59, 25.0, 1418.21),
+				stage2Point(60735.75, 25.0, 1330.87),
+			},
+		},
+		{
+			minLevel = 400,
+			questPos = Vector3.new(60912.77, 25.01, 1443.2), -- same quest NPC, second quest
+			questName = "FishmanQuest",
+			questIndex = 2,
+			keyword = "fishman commando",
+			preSteps = { -- go here first (only when you are far from the quest NPC)
+				{ pos = Vector3.new(61403.95, 25.01, 1632.32) },
+			},
+			points = { -- height of each point + 15.74
+				stage2Point(61841.19, 25.0, 1394.73),
+				stage2Point(61936.78, 25.0, 1223.77),
+				stage2Point(62001.82, 25.0, 1377.58),
+			},
+		},
+		{
+			minLevel = 450,
+			questPos = Vector3.new(-4384.33, 1087.2, -446.92),
+			questName = "SkyExp1Quest",
+			questIndex = 1,
+			keyword = "guard",
+			points = { -- height of each point + 15.74
+				stage2Point(-4181.55, 1087.2, -278.51),
+				stage2Point(-4082.0, 1087.2, -415.09),
+				stage2Point(-4220.42, 1087.2, -554.31),
+			},
+		},
+		{
+			minLevel = 475,
+			questPos = Vector3.new(-5951.59, 5469.23, 2086.71),
+			questName = "SkyExp1Quest",
+			questIndex = 2,
+			keyword = "shanda",
+			preSteps = { -- go here first (only when you are far from the quest NPC)
+				{ pos = Vector3.new(-4233.25, 1092.53, -365.78), clicks = 3 },
+				{ pos = Vector3.new(-4203.21, 1092.53, -367.57), clicks = 5 },
+			},
+			points = { -- height of each point + 15.74
+				stage2Point(-5888.99, 5469.23, 1906.6),
+				stage2Point(-5998.42, 5469.23, 1739.33),
+				stage2Point(-6007.95, 5469.23, 1850.77),
+			},
+		},
+		{
+			minLevel = 525,
+			questPos = Vector3.new(-7030.36, 5591.98, 1351.84),
+			questName = "SkyExp2Quest",
+			questIndex = 2,
+			keyword = "royal squad",
+			points = { -- height of each point + 15.74
+				stage2Point(-6888.64, 5552.62, 1268.74),
+				stage2Point(-6700.92, 5549.54, 1309.38),
+				stage2Point(-6708.3, 5549.54, 1163.3),
+				stage2Point(-6797.13, 5549.54, 1095.81),
+			},
+		},
+		{
+			minLevel = 550,
+			questPos = Vector3.new(-7134.89, 5540.65, 1046.58),
+			questName = "SkyExp2Quest",
+			questIndex = 3,
+			keyword = "royal soldier",
+			points = { -- height of each point + 15.74
+				stage2Point(-7156.14, 5540.65, 921.75),
+				stage2Point(-6941.8, 5540.65, 843.96),
+				stage2Point(-6935.91, 5540.65, 962.85),
+			},
+		},
+		{
+			minLevel = 625,
+			questPos = Vector3.new(5260.06, 76.16, 4088.29),
+			questName = "FountainQuest",
+			questIndex = 1,
+			keyword = "galley pirate",
+			points = { -- height of each point + 15.74
+				stage2Point(5381.94, 76.16, 3981.61),
+				stage2Point(5462.83, 76.16, 4116.26),
+				stage2Point(5683.38, 76.16, 4062.1),
+				stage2Point(5717.1, 76.16, 3932.84),
+				stage2Point(5829.06, 76.16, 3966.86),
+			},
+		},
+		{
+			minLevel = 650,
+			questPos = Vector3.new(5260.06, 76.16, 4088.29), -- same quest NPC, second quest
+			questName = "FountainQuest",
+			questIndex = 2,
+			keyword = "galley captain",
+			points = { -- height of each point + 15.74
+				stage2Point(5397.02, 76.16, 4692.68),
+				stage2Point(5389.67, 76.16, 4844.27),
+				stage2Point(5535.42, 76.16, 4884.91),
+				stage2Point(5641.89, 76.16, 4750.83),
+				stage2Point(5758.95, 76.16, 4711.14),
+				stage2Point(5847.1, 76.16, 4834.45),
+			},
+		},
 	}
 
 	local farmToken = 0
@@ -3437,14 +3903,29 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 
 	local function holdAt(root, pos)
 		-- set the position every frame, so gravity cannot pull you down
-		root.CFrame = CFrame.new(pos) * root.CFrame.Rotation
+		root.CFrame = CFrame.new(pos) * (mover.facing or root.CFrame.Rotation)
 		root.AssemblyLinearVelocity = Vector3.zero
 		root.AssemblyAngularVelocity = Vector3.zero
 	end
 
 	-- one mover: flies to mover.target at FARM_SPEED, then holds the position there
+	-- noclip goes on by itself while the mover has a target (and off again after, if the mover turned it on)
+	local autoNoclip = false
 	RunService.Heartbeat:Connect(function(dt)
 		local target = mover.target
+		if target then
+			shared.WindowUI_flyWater.acquire("mover") -- 水上行走 on before flying
+			if noclipConn == nil and setNoclipSwitch then
+				autoNoclip = true
+				setNoclipSwitch(true)
+			end
+		else
+			shared.WindowUI_flyWater.release("mover")
+			if autoNoclip then
+				autoNoclip = false
+				if setNoclipSwitch then setNoclipSwitch(false) end
+			end
+		end
 		if not target then return end
 		local c = player.Character
 		local root = c and c:FindFirstChild("HumanoidRootPart")
@@ -3462,6 +3943,26 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			mover.arrived = true
 		else
 			holdAt(root, root.Position + delta.Unit * step)
+		end
+	end)
+
+	-- facing: the game can turn the character back after the Heartbeat, so the facing is set once more at the
+	-- end of every render frame (after the camera script). Once arrived, the camera also looks the same way,
+	-- because the click goes where the camera points.
+	RunService:BindToRenderStep("WindowUI_face", Enum.RenderPriority.Camera.Value + 1, function()
+		local facing = mover.facing
+		if not facing or not mover.target then return end
+		local c = player.Character
+		local root = c and c:FindFirstChild("HumanoidRootPart")
+		if not root then return end
+		root.CFrame = CFrame.new(root.Position) * facing
+		if mover.arrived then
+			local cam = workspace.CurrentCamera
+			if cam then
+				local look = facing.LookVector
+				local camPos = root.Position - look * 10
+				cam.CFrame = CFrame.lookAt(camPos, camPos + look)
+			end
 		end
 	end)
 
@@ -3534,6 +4035,48 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		end
 	end
 
+	-- hold the tool in your backpack whose name has `word` in it (e.g. "torch", "cup");
+	-- returns false when there is none
+	local function equipByName(word)
+		local c = player.Character
+		local hum = c and c:FindFirstChildOfClass("Humanoid")
+		if not hum or hum.Health <= 0 then return false end
+		local function isIt(t)
+			return t:IsA("Tool") and string.find(string.lower(t.Name), word, 1, true) ~= nil
+		end
+		for _, t in ipairs(c:GetChildren()) do
+			if isIt(t) then return true end -- already in your hand
+		end
+		for _, t in ipairs(player.Backpack:GetChildren()) do
+			if isIt(t) then
+				hum:EquipTool(t)
+				return true
+			end
+		end
+		return false
+	end
+
+	local function equipTorch() return equipByName("torch") end
+	local function equipCup() return equipByName("cup") end
+	local function equipRelic() return equipByName("relic") end
+
+	-- true when you have a tool with `word` in its name (in your hand or in your backpack)
+	local function hasTool(word)
+		local function isIt(t)
+			return t:IsA("Tool") and string.find(string.lower(t.Name), word, 1, true) ~= nil
+		end
+		local c = player.Character
+		if c then
+			for _, t in ipairs(c:GetChildren()) do
+				if isIt(t) then return true end
+			end
+		end
+		for _, t in ipairs(player.Backpack:GetChildren()) do
+			if isIt(t) then return true end
+		end
+		return false
+	end
+
 	local function getCommF()
 		local remotes = ReplicatedStorage:FindFirstChild("Remotes")
 		return remotes and remotes:FindFirstChild("CommF_")
@@ -3555,14 +4098,402 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		end)
 	end
 
-	addToggle(farmPage, "发育", false, function(state)
-		farmToken += 1
+	-- ===== 获得saber (前置任务 page): walks the whole saber route step by step =====
+	local setSaberSwitch
+	local saberToken = 0
+
+	-- press / talk to whatever is next to you (prompts and click detectors within `radius` studs).
+	-- onlyNearest = true presses just the closest one (for talking to an NPC). Returns how many were pressed.
+	-- When nothing is found, the prompts / click detectors within 80 studs are printed to the console.
+	local function interactNearby(radius, onlyNearest, npcName)
+		-- true when the prompt / click detector belongs to the NPC called npcName
+		-- (a model or part with that name above it, or the prompt text says that name)
+		local function belongsTo(d, name)
+			if d:IsA("ProximityPrompt") and (d.ObjectText == name or d.ActionText == name) then return true end
+			local a = d.Parent
+			while a and a ~= workspace do
+				if a.Name == name then return true end
+				a = a.Parent
+			end
+			return false
+		end
+		local c = player.Character
+		local root = c and c:FindFirstChild("HumanoidRootPart")
+		if not root then return 0 end
+		local found, around = {}, {}
+		for _, d in ipairs(workspace:GetDescendants()) do
+			local isPrompt = d:IsA("ProximityPrompt")
+			if isPrompt or d:IsA("ClickDetector") then
+				local holder = d.Parent
+				local p
+				if holder and holder:IsA("BasePart") then
+					p = holder.Position
+				elseif holder and holder:IsA("Attachment") then
+					p = holder.WorldPosition
+				elseif holder and holder:IsA("Model") then
+					p = holder:GetPivot().Position
+				end
+				if p then
+					local dist = (p - root.Position).Magnitude
+					if dist <= radius and (not npcName or belongsTo(d, npcName)) then
+						table.insert(found, { obj = d, prompt = isPrompt, dist = dist })
+					elseif dist <= 80 then
+						table.insert(around, d:GetFullName() .. "  (" .. math.floor(dist) .. " studs)")
+					end
+				end
+			end
+		end
+		table.sort(found, function(x, y) return x.dist < y.dist end)
+
+		local pressed = 0
+		for _, f in ipairs(found) do
+			if (onlyNearest or npcName) and pressed >= 1 then break end
+			local d = f.obj
+			if f.prompt then
+				-- no hold time and no line-of-sight needed, so the press is instant
+				pcall(function()
+					d.HoldDuration = 0
+					d.RequiresLineOfSight = false
+					if d.MaxActivationDistance < radius then d.MaxActivationDistance = radius end
+				end)
+				if fireproximityprompt then
+					if pcall(fireproximityprompt, d) then pressed += 1 end
+				else
+					-- the executor has no fireproximityprompt: press it the client way
+					if pcall(function() d:InputHoldBegin(); task.wait(0.05); d:InputHoldEnd() end) then
+						pressed += 1
+					end
+				end
+			elseif fireclickdetector then
+				if pcall(fireclickdetector, d) then pressed += 1 end
+			end
+		end
+
+		if pressed == 0 then
+			warn("[WindowUI] interactNearby: nothing pressed within " .. radius .. " studs. Nearby (" .. #found
+				.. " in range, fireproximityprompt=" .. tostring(fireproximityprompt ~= nil) .. "):\n"
+				.. (#around > 0 and table.concat(around, "\n") or "(no prompt or click detector within 80 studs)"))
+		end
+		return pressed
+	end
+
+	local function saberClick(times, alive)
+		local vim
+		pcall(function() vim = game:GetService("VirtualInputManager") end)
+		for _ = 1, times do
+			if not alive() then return end
+			local cam = workspace.CurrentCamera
+			local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
+			local x, y = vp.X / 2, vp.Y / 2
+			-- with a facing set, click where that direction points on the screen
+			local c = player.Character
+			local root = c and c:FindFirstChild("HumanoidRootPart")
+			if mover.facing and root and cam then
+				local sp, onScreen = cam:WorldToViewportPoint(root.Position + mover.facing.LookVector * 30)
+				if onScreen then x, y = sp.X, sp.Y end
+			end
+			local ok = false
+			if vim then
+				ok = pcall(function()
+					vim:SendMouseButtonEvent(x, y, 0, true, game, 0)
+					vim:SendMouseButtonEvent(x, y, 0, false, game, 0)
+				end)
+			end
+			if not ok and mouse1click then pcall(mouse1click) end
+			task.wait(0.5)
+		end
+	end
+
+	local BOSS_HEIGHT = 15.8 -- you hover this high above the boss
+	-- skill dodge used for EVERY boss fight (saber steps 12 + 15 and 打选中的Boss): while the boss uses a skill you jump every 0.2 s to the next of 4 spots around the boss: (+X,+Z) (-X,+Z) (-X,-Z) (+X,-Z) (Y unchanged)
+	local DODGE_X, DODGE_Z = 20, 20
+
+	-- bosses found by the slow deep scan of ReplicatedStorage (see the boss list section): name -> model
+	local deepBossCache = {}
+
+	-- find a boss model by name: Workspace.Enemies first (it is loaded around you), then ReplicatedStorage
+	-- (Blox Fruits keeps the enemies that are far away there, so this is how the whole server is seen),
+	-- then (now and then) the whole workspace
+	local function findBossModel(name, deepSearch)
+		local enemies = workspace:FindFirstChild("Enemies")
+		local m = enemies and enemies:FindFirstChild(name)
+		if not m then
+			local far = game:GetService("ReplicatedStorage"):FindFirstChild(name)
+			if far and far:IsA("Model") then m = far end
+		end
+		if not m then
+			local cached = deepBossCache[name]
+			if cached and cached.Parent then m = cached end
+		end
+		if not m and deepSearch then
+			local any = workspace:FindFirstChild(name, true)
+			if any and any:IsA("Model") then m = any end
+		end
+		return m
+	end
+
+	local function bossIsAlive(m)
+		if not m or not m.Parent then return false end
+		local hum = m:FindFirstChildOfClass("Humanoid")
+		return hum ~= nil and hum.Health > 0
+	end
+
+	-- is the boss using a skill right now? Looks at the animations playing on the boss:
+	-- idle / walk / run style ones are ignored, any "Action" priority animation counts as a skill.
+	-- SKILL_DEBUG prints every new animation name + priority in the console, so you can see what his skills are called.
+	local SKILL_DEBUG = true
+	local SKILL_IGNORE = { "idle", "walk", "run", "jump", "fall", "swim", "climb", "sit", "land", "tool", "stand", "move" }
+	local seenAnims = {}
+	local lastAnimBeat = 0
+	local function nameIsIgnored(str)
+		str = string.lower(tostring(str or ""))
+		for _, w in ipairs(SKILL_IGNORE) do
+			if string.find(str, w, 1, true) then return true end
+		end
+		return false
+	end
+	-- A playing animation counts as a skill when it is not an idle / walk / run one AND it is either
+	-- an "Action" priority animation or it does not loop (attacks play once, idle / walk loop).
+	local function bossUsingSkill(m)
+		local hum = m and m:FindFirstChildOfClass("Humanoid")
+		local animator = hum and (hum:FindFirstChildOfClass("Animator") or m:FindFirstChildWhichIsA("Animator", true))
+		if not animator then
+			if SKILL_DEBUG and not seenAnims["~noanimator"] then
+				seenAnims["~noanimator"] = true
+				print("[WindowUI] boss " .. tostring(m and m.Name) .. " has no Animator, the dodge cannot be triggered")
+			end
+			return false
+		end
+		local ok, tracks = pcall(function() return animator:GetPlayingAnimationTracks() end)
+		if not ok then return false end
+		if SKILL_DEBUG and os.clock() - lastAnimBeat > 10 then
+			lastAnimBeat = os.clock()
+			print("[WindowUI] boss animations playing right now: " .. #tracks)
+		end
+		local using = false
+		for _, track in ipairs(tracks) do
+			local anim = track.Animation
+			local ignored = nameIsIgnored(track.Name)
+				or (anim and (nameIsIgnored(anim.Name) or (anim.Parent and nameIsIgnored(anim.Parent.Name))))
+			local pr = track.Priority
+			local isAction = pr == Enum.AnimationPriority.Action or pr == Enum.AnimationPriority.Action2
+				or pr == Enum.AnimationPriority.Action3 or pr == Enum.AnimationPriority.Action4
+			local skill = (not ignored) and (isAction or not track.Looped)
+			if SKILL_DEBUG then
+				local key = track.Name .. "|" .. tostring(anim and anim.AnimationId)
+				if not seenAnims[key] then
+					seenAnims[key] = true
+					print("[WindowUI] boss animation: " .. track.Name .. "  id=" .. tostring(anim and anim.AnimationId)
+						.. "  priority=" .. tostring(pr) .. "  looped=" .. tostring(track.Looped) .. "  counted as skill=" .. tostring(skill))
+				end
+			end
+			if skill then using = true end
+		end
+		return using
+	end
+
+	-- 自动攻击 + bring npc on, hover above the boss until it is dead
+	-- (the boss has to be seen first, then dead / gone; if it is not there yet, wait for it)
+	-- dodgeXOffset (and optional dodgeY): when the boss uses a skill, move to X = boss X + offset (Y stays the same unless dodgeY is set); bring npc is off while dodging.
+	-- noBring: keep bring npc off the whole fight.
+	local function fightBoss(name, alive, dodgeY, dodgeXOffset, noBring, dodgeZOffset)
+		pcall(equipMelee)
+		if setBringNpc then setBringNpc(not noBring) end
+		if setAutoAttack then setAutoAttack(true) end
+		local seen = false
+		local lastDeep = 0
+		local lastToast = os.clock()
+		local dodgeUntil = 0
+		local dodging = false
+		local dodgeOn = dodgeY ~= nil or dodgeXOffset ~= nil or dodgeZOffset ~= nil
+		local corner, lastFlip = 0, 0
+		local CORNERS = { { 1, 1 }, { -1, 1 }, { -1, -1 }, { 1, -1 } }
+		while alive() do
+			local deep = os.clock() - lastDeep > 3
+			if deep then lastDeep = os.clock() end
+			local m = findBossModel(name, deep)
+			if bossIsAlive(m) then
+				local root = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart
+				if root then
+					if not seen then
+						seen = true
+						mover.arrived = false -- fly to it the first time
+						showToast("打Boss: 找到 " .. name .. "，开始打")
+					end
+					if dodgeOn and bossUsingSkill(m) then
+						if not dodging then
+							dodging = true
+							if setBringNpc then setBringNpc(false) end -- bring npc off while dodging
+							showToast("打Boss: " .. name .. " 用技能，每 0.2 秒换一个位置躲避")
+						end
+						dodgeUntil = os.clock() + 1 -- stay up for 1 s after the skill ends
+					end
+					if dodgeOn and os.clock() < dodgeUntil then
+						-- every 0.2 s jump to the next spot: (+X,+Z) -> (-X,+Z) -> (-X,-Z) -> (+X,-Z) -> ...
+						if os.clock() - lastFlip >= 0.2 then
+							corner = corner % #CORNERS + 1
+							lastFlip = os.clock()
+						end
+						local cx, cz = CORNERS[corner][1], CORNERS[corner][2]
+						-- Y stays at the normal hover height (boss Y + 15.8) unless dodgeY is given
+						mover.target = Vector3.new(root.Position.X + math.abs(dodgeXOffset or 0) * cx, dodgeY or (root.Position.Y + BOSS_HEIGHT), root.Position.Z + math.abs(dodgeZOffset or 0) * cz)
+					else
+						if dodging then
+							dodging = false
+							if setBringNpc and not noBring then setBringNpc(true) end -- back to normal after the dodge
+						end
+						mover.target = root.Position + Vector3.new(0, BOSS_HEIGHT, 0)
+					end
+				end
+			elseif seen then
+				break -- it was there and now it is dead / gone
+			elseif os.clock() - lastToast > 20 then
+				lastToast = os.clock()
+				showToast("打Boss: 等待 " .. name .. " 出现")
+			end
+			task.wait(dodgeOn and 0.05 or 0.2)
+		end
+		if setAutoAttack then setAutoAttack(false) end
+		if setBringNpc then setBringNpc(false) end
+	end
+
+	-- face = {x, y, z} in degrees (the same numbers the webhook "cflame 跟朝向" button sends)
+	local SABER_STEPS = {
+		{ pos = Vector3.new(-1206.91, 23.34, 221.65), wait = 0.5 },
+		{ pos = Vector3.new(-1474.72, 60.84, 58.98), wait = 0.5 },
+		{ pos = Vector3.new(-1703.92, 30.83, 472.79), wait = 0.5 },
+		{ pos = Vector3.new(-1524.33, 24.54, -615.54), wait = 0.5 },
+		{ pos = Vector3.new(-1300.05, 6.02, -802.66), wait = 0.5 },
+		{ pos = Vector3.new(-1680.27, 20.54, 170.95), face = { 0.00, -55.71, 0.00 }, clickUntil = "torch" }, -- face this way and keep clicking until a Torch is in your backpack,
+		{ pos = Vector3.new(1122.02, -0.02, 4387.93), face = { 0.00, 105.22, 0.00 }, torch = true, clicks = 1, wait = 5 }, -- hold the Torch from your backpack, click, wait 5 s
+		{ pos = Vector3.new(1109.74, 6.09, 4402.37) }, -- go to this cflame, no waiting, then step 9
+		{ pos = Vector3.new(1329.57, 48.36, -1287.90), face = { -41.69, 19.50, 3.50 }, cup = true, wait = 1 }, -- hold the Cup from your backpack
+		{ pos = Vector3.new(1500.79, 78.03, -1300.38), interact = true, radius = 40, npc = "Sick Man", remote = { "ProQuestProgress", "SickMan" }, wait = 1 }, -- talk to Sick Man, take the quest
+		{ pos = Vector3.new(-940.49, 27.30, 4114.55), interact = true, radius = 40, nearest = true, npc = "Rich Man", remote = { "ProQuestProgress", "RichSon" }, wait = 1 }, -- press the closest prompt (take the quest)
+		{ pos = Vector3.new(-2877.00, 4.11 + 15.79, 5430.50), boss = "Mob Leader", dodgeXOffset = DODGE_X, dodgeZOffset = DODGE_Z }, -- fly here first, then stay above Mob Leader (y + 15.8) with 自动攻击 + bring npc until it dies
+		{ pos = Vector3.new(-940.49, 27.30, 4114.55), interact = true, radius = 40, nearest = true, npc = "Rich Man", remote = { "ProQuestProgress", "RichSon" }, wait = 1 }, -- press the closest prompt again (take the quest)
+		{ pos = Vector3.new(-1461.51, 42.10, 45.95), face = { -0.00, 39.80, -0.00 }, relic = true, clicks = 1 }, -- fly here, hold the Relic from your backpack, click once
+		{ boss = "Saber Expert", dodgeXOffset = DODGE_X, dodgeZOffset = DODGE_Z }, -- stay above Saber Expert (y + 15.8) with 自动攻击 + bring npc until it dies; while he uses a skill, X = boss X - 20 and Z = boss Z - 20 (Y unchanged), bring npc off
+	}
+
+	local saberBtn
+	saberBtn, setSaberSwitch = addToggle(prePage, "获得saber", false, function(state)
+		saberToken += 1
 		mover.target = nil
+		mover.facing = nil
 		if not state then
 			if setAutoAttack then setAutoAttack(false) end
 			if setBringNpc then setBringNpc(false) end
 			return
 		end
+		local myToken = saberToken
+		local function alive() return myToken == saberToken end
+
+		task.spawn(function()
+			for i, step in ipairs(SABER_STEPS) do
+				if not alive() then return end
+				showToast("获得saber: 第 " .. i .. " / " .. #SABER_STEPS .. " 步")
+
+				mover.facing = step.face and CFrame.fromOrientation(
+					math.rad(step.face[1]), math.rad(step.face[2]), math.rad(step.face[3])) or nil
+				if step.pos then
+					mover.target = step.pos
+					mover.arrived = false
+					while alive() and not mover.arrived do task.wait(0.1) end
+					if not alive() then return end
+				end
+
+				-- quest-taking the same way as 发育 (StartQuest): ask the server directly through CommF_
+				local remoteDone = false
+				if step.remote then
+					task.wait(0.4)
+					local commF = getCommF()
+					if commF then
+						local ok, res = pcall(function() return commF:InvokeServer(table.unpack(step.remote)) end)
+						print("[WindowUI] step " .. i .. " remote " .. tostring(step.remote[2]) .. " -> ok=" .. tostring(ok) .. ", result=" .. tostring(res))
+						remoteDone = ok
+					end
+				end
+				if step.interact and not remoteDone then
+					task.wait(0.4)
+					local n = interactNearby(step.radius or 25, step.nearest, step.npc)
+					if n == 0 and step.npc then
+						-- the named NPC was not found: fall back to the closest prompt like before
+						warn("[WindowUI] step " .. i .. ": no prompt found for NPC '" .. step.npc .. "', pressing the closest one instead")
+						n = interactNearby(step.radius or 25, true)
+					end
+					if n == 0 then
+						showToast("获得saber: 第 " .. i .. " 步附近没按到提示，看控制台")
+					end
+				end
+				if step.talk then
+					-- dialogue: start the talk with the NPC next to you and give it time to play
+					task.wait(0.4)
+					interactNearby(25)
+					task.wait(1.5)
+				end
+				if step.torch then
+					task.wait(0.4)
+					if not equipTorch() then
+						showToast("获得saber: 背包里找不到 Torch")
+					end
+					task.wait(0.4)
+				end
+				if step.relic then
+					task.wait(0.4)
+					if not equipRelic() then
+						showToast("获得saber: 背包里找不到 Relic")
+					end
+					task.wait(0.4)
+				end
+				if step.cup then
+					task.wait(0.4)
+					if not equipCup() then
+						showToast("获得saber: 背包里找不到 Cup")
+					end
+				end
+				if step.clickUntil then
+					task.wait(0.4)
+					local lastToast = os.clock()
+					while alive() and not hasTool(step.clickUntil) do
+						saberClick(1, alive) -- one click (it waits 0.5 s by itself)
+						if os.clock() - lastToast > 20 then
+							lastToast = os.clock()
+							showToast("获得saber: 还在点击，等背包里出现 " .. step.clickUntil)
+						end
+					end
+					if not alive() then return end
+				end
+				if step.clicks then
+					task.wait(0.4)
+					saberClick(step.clicks, alive)
+				end
+				if step.boss then
+					fightBoss(step.boss, alive, step.dodgeY, step.dodgeXOffset, nil, step.dodgeZOffset)
+					if not alive() then return end
+				end
+				if step.wait then
+					local untilTime = os.clock() + step.wait
+					while alive() and os.clock() < untilTime do task.wait(0.1) end
+				end
+			end
+			if not alive() then return end
+			showToast("获得saber: 流程完成")
+			setSaberSwitch(false) -- the switch goes back to OFF; this also stops the mover
+		end)
+	end)
+	saberBtn.LayoutOrder = 1 -- keep it above 二海前置
+
+	local _, setFarmSwitch = addToggle(farmPage, "发育", false, function(state)
+		farmToken += 1
+		mover.target = nil
+		if not state then
+			if setAutoAttack then setAutoAttack(false) end
+			if setBringNpc then setBringNpc(false) end
+			if setNoclipSwitch then setNoclipSwitch(false) end
+			return
+		end
+		if setNoclipSwitch then setNoclipSwitch(true) end -- noclip on while farming
 		local myToken = farmToken
 		local function alive() return myToken == farmToken end
 
@@ -3583,6 +4514,49 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			end
 		end
 
+		-- click the middle of the screen a few times (used for the stage steps that need taps)
+		local function clickScreen(times)
+			local vim
+			pcall(function() vim = game:GetService("VirtualInputManager") end)
+			for _ = 1, times do
+				if not alive() then return end
+				local cam = workspace.CurrentCamera
+				local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
+				local x, y = vp.X / 2, vp.Y / 2
+				local ok = false
+				if vim then
+					ok = pcall(function()
+						vim:SendMouseButtonEvent(x, y, 0, true, game, 0)
+						vim:SendMouseButtonEvent(x, y, 0, false, game, 0)
+					end)
+				end
+				if not ok and mouse1click then pcall(mouse1click) end
+				task.wait(0.5)
+			end
+		end
+
+		-- go to the quest NPC; stages with preSteps (375, 400, 475) visit those places first,
+		-- but only when you are far from the quest NPC (not after every quest)
+		local PRE_STEP_FAR = 1500
+		local function goToQuest(st)
+			if st.preSteps then
+				local c = player.Character
+				local root = c and c:FindFirstChild("HumanoidRootPart")
+				if root and (root.Position - st.questPos).Magnitude > PRE_STEP_FAR then
+					for _, step in ipairs(st.preSteps) do
+						if not alive() then return end
+						moveTo(step.pos)
+						if step.clicks and step.clicks > 0 then
+							task.wait(0.5)
+							clickScreen(step.clicks)
+							task.wait(1)
+						end
+					end
+				end
+			end
+			moveTo(st.questPos)
+		end
+
 		-- keep the melee in your hand
 		task.spawn(function()
 			while alive() do
@@ -3593,7 +4567,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 
 		task.spawn(function()
 			showToast("发育: 前往任务 NPC (等级 " .. tostring(getLevel() or "?") .. ")")
-			moveTo(stage.questPos) -- start: go to the quest NPC
+			goToQuest(stage) -- start: go to the quest NPC
 
 			local questTaken = false
 			local pointIdx = 1 -- the point to fly to next (keeps going round after every quest)
@@ -3609,7 +4583,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 				if not questTaken then
 					-- quest finished (or not taken yet): 自动攻击 off, go straight to the quest NPC
 					if setAutoAttack then setAutoAttack(false) end
-					moveTo(stage.questPos)
+					goToQuest(stage)
 					for attempt = 1, 5 do
 						if not alive() then return end
 						-- an old quest of another stage is still on: drop it first
@@ -3661,6 +4635,218 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 				end
 				task.wait(0.1)
 			end
+		end)
+	end)
+
+	-- ===== 打Boss (发育 page, right under 发育): pick a boss that is in the server, then go and kill it =====
+	-- Bosses are found in Workspace.Enemies by name. Add / remove names in this list if you need to.
+	local BOSS_LIST = {
+		"The Gorilla King", "Bobby", "The Saw", "Yeti", "Mob Leader", "Vice Admiral", "Warden", "Chief Warden",
+		"Swan", "Magma Admiral", "Fishman Lord", "Wysper", "Thunder God", "Cyborg", "Saber Expert", "Greybeard",
+		"Diamond", "Jeremy", "Fajita", "Don Swan", "Smoke Admiral", "Cursed Captain", "Darkbeard",
+		"Order", "Awakened Ice Admiral", "Tide Keeper", "Stone", "Island Empress", "Kilo Admiral",
+		"Captain Elephant", "Beautiful Pirate", "Longma", "Cake Queen", "Soul Reaper", "Dough King",
+		"rip_indra", "Diablo", "Urban", "Deandre",
+		"The Gorrila King", "Chef", -- extra names (the Gorilla King is also listed with the usual spelling above)
+	}
+	local BOSS_SET = {}
+	for _, n in ipairs(BOSS_LIST) do BOSS_SET[string.lower(n)] = true end
+
+	local selectedBoss = nil -- the boss name that was picked
+	local bossToken = 0
+	local setBossSwitch
+	local bossSelectBtn
+
+	-- the bosses that are alive in the server right now: { {name = , model = }, ... } sorted by name
+	local function listServerBosses()
+		local result, seen = {}, {}
+		-- the whole server: Workspace.Enemies (near you) + ReplicatedStorage (the ones far away)
+		local containers = {}
+		local enemiesFolder = workspace:FindFirstChild("Enemies")
+		if enemiesFolder then table.insert(containers, enemiesFolder) end
+		table.insert(containers, game:GetService("ReplicatedStorage"))
+		for _, container in ipairs(containers) do
+			for _, m in ipairs(container:GetChildren()) do
+				if m:IsA("Model") and BOSS_SET[string.lower(m.Name)] and not seen[m.Name] and bossIsAlive(m) then
+					seen[m.Name] = true
+					table.insert(result, { name = m.Name, model = m })
+				end
+			end
+		end
+		-- bosses that the deep scan found somewhere else inside ReplicatedStorage
+		for name, m in pairs(deepBossCache) do
+			if not seen[name] and m.Parent and bossIsAlive(m) then
+				seen[name] = true
+				table.insert(result, { name = name, model = m })
+			end
+		end
+		table.sort(result, function(a, b) return a.name < b.name end)
+		return result
+	end
+
+	-- Deep scan: bosses that are not a direct child of Workspace.Enemies / ReplicatedStorage (for example kept
+	-- in a sub folder while far away). It walks everything inside ReplicatedStorage, in small slices so the game
+	-- never freezes, every 8 seconds while the 发育 page is open. The console shows where each boss was found.
+	task.spawn(function()
+		local reported = {}
+		while true do
+			if farmPage.Visible then
+				local ok = pcall(function()
+					local found = {}
+					local n = 0
+					for _, d in ipairs(game:GetService("ReplicatedStorage"):GetDescendants()) do
+						n += 1
+						if n % 2000 == 0 then task.wait() end
+						if d:IsA("Model") and BOSS_SET[string.lower(d.Name)] and bossIsAlive(d) then
+							found[d.Name] = d
+							if not reported[d.Name] then
+								reported[d.Name] = true
+								print("[WindowUI] boss " .. d.Name .. " found in " .. d:GetFullName())
+							end
+						end
+					end
+					deepBossCache = found
+				end)
+			end
+			task.wait(8)
+		end
+	end)
+
+	local bossListFrame = Instance.new("Frame")
+	bossListFrame.Name = "ServerBossList"
+	bossListFrame.Size = UDim2.new(1, 0, 0, 0)
+	bossListFrame.AutomaticSize = Enum.AutomaticSize.Y
+	bossListFrame.BackgroundTransparency = 1
+	bossListFrame.Visible = false
+
+	local bossListLayout = Instance.new("UIListLayout")
+	bossListLayout.Padding = UDim.new(0, 6)
+	bossListLayout.SortOrder = Enum.SortOrder.Name
+	bossListLayout.Parent = bossListFrame
+
+	local lastBossSignature = nil
+	local function bossDistanceText(model)
+		local c = player.Character
+		local myRoot = c and c:FindFirstChild("HumanoidRootPart")
+		local r = model and (model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart)
+		if myRoot and r then
+			return "  [" .. math.floor((r.Position - myRoot.Position).Magnitude) .. "m]"
+		end
+		return ""
+	end
+
+	local function updateBossButtonText(bosses)
+		local here = false
+		for _, b in ipairs(bosses) do
+			if b.name == selectedBoss then here = true end
+		end
+		bossSelectBtn.Text = "选择Boss: " .. (selectedBoss and (selectedBoss .. (here and "" or " (未刷出)")) or "未选择")
+			.. "  (" .. #bosses .. ")"
+	end
+
+	-- rebuilds the list only when the set of bosses (or the pick) changed, so a tap is never lost;
+	-- otherwise it just refreshes the distances
+	local function refreshBossList(force)
+		local bosses = listServerBosses()
+		updateBossButtonText(bosses)
+		local names = {}
+		for _, b in ipairs(bosses) do table.insert(names, b.name) end
+		local signature = table.concat(names, "|") .. "#" .. tostring(selectedBoss)
+		if not force and signature == lastBossSignature then
+			for _, b in ipairs(bosses) do
+				local item = bossListFrame:FindFirstChild(b.name)
+				if item and item:IsA("TextButton") then item.Text = b.name .. bossDistanceText(b.model) end
+			end
+			return
+		end
+		lastBossSignature = signature
+
+		for _, c in ipairs(bossListFrame:GetChildren()) do
+			if c:IsA("TextButton") or c:IsA("TextLabel") then c:Destroy() end
+		end
+		for _, b in ipairs(bosses) do
+			local item = Instance.new("TextButton")
+			item.Name = b.name
+			item.Size = UDim2.new(1, 0, 0, 32)
+			item.BackgroundColor3 = (b.name == selectedBoss) and Color3.fromRGB(50, 160, 90) or Color3.fromRGB(70, 70, 86)
+			item.Text = b.name .. bossDistanceText(b.model)
+			item.Font = Enum.Font.GothamMedium
+			item.TextSize = 14
+			item.TextColor3 = Color3.fromRGB(255, 255, 255)
+			item.TextTruncate = Enum.TextTruncate.AtEnd
+			item.Parent = bossListFrame
+			round(item, 16)
+			glass(item, 0.45, 0.45, 0.78)
+			liquidClick(item, 16)
+			-- onClick ignores a drag, so scrolling over the list no longer picks a boss and closes the list
+			onClick(item, function()
+				if selectedBoss == b.name then
+					selectedBoss = nil -- tap again to unselect
+				else
+					selectedBoss = b.name
+				end
+				refreshBossList(true)
+				bossListFrame.Visible = false
+			end)
+		end
+		if #bosses == 0 then
+			local empty = Instance.new("TextLabel")
+			empty.Name = "~empty"
+			empty.Size = UDim2.new(1, 0, 0, 28)
+			empty.BackgroundTransparency = 1
+			empty.Text = "服务器里现在没有Boss"
+			empty.Font = Enum.Font.GothamMedium
+			empty.TextSize = 14
+			empty.TextColor3 = Color3.fromRGB(215, 215, 225)
+			empty.Parent = bossListFrame
+		end
+	end
+
+	bossSelectBtn = addButton(farmPage, "选择Boss: 未选择", function()
+		if not bossListFrame.Visible then
+			refreshBossList(true) -- fresh list every time it is opened
+		end
+		bossListFrame.Visible = not bossListFrame.Visible
+	end)
+	bossListFrame.Parent = farmPage
+	bossListFrame.LayoutOrder = #farmPage:GetChildren()
+
+	-- auto refresh every 2 seconds (only while the 发育 page is on screen)
+	task.spawn(function()
+		while true do
+			if farmPage.Visible then pcall(refreshBossList, false) end
+			task.wait(2)
+		end
+	end)
+	pcall(refreshBossList, true)
+
+	_, setBossSwitch = addToggle(farmPage, "打选中的Boss", false, function(state)
+		bossToken += 1
+		mover.target = nil
+		mover.facing = nil
+		if not state then
+			if setAutoAttack then setAutoAttack(false) end
+			if setBringNpc then setBringNpc(false) end
+			return
+		end
+		if not selectedBoss then
+			showToast("先在上面选择一个Boss")
+			task.defer(function() if setBossSwitch then setBossSwitch(false) end end)
+			return
+		end
+		-- the mover can only follow one job at a time: stop 发育 and 获得saber first
+		if setFarmSwitch then setFarmSwitch(false) end
+		if setSaberSwitch then setSaberSwitch(false) end
+
+		local name = selectedBoss
+		local myToken = bossToken
+		local function alive() return myToken == bossToken end
+		task.spawn(function()
+			showToast("打Boss: 去打 " .. name)
+			fightBoss(name, alive, nil, DODGE_X, true, DODGE_Z) -- fly to it (+15.8 high), 自动攻击 with bring npc OFF, same skill dodge as the last saber step (X -20, Z -20, Y unchanged)
+			if not alive() then return end
+			showToast("打Boss: " .. name .. " 打完了")
+			setBossSwitch(false)
 		end)
 	end)
 
@@ -3852,7 +5038,10 @@ local function rebuildPlayerList()
 			item.TextTruncate = Enum.TextTruncate.AtEnd
 			item.Parent = playerList
 			round(item, 16)
-			item.MouseButton1Click:Connect(function()
+			glass(item, 0.45, 0.45, 0.78)
+			liquidClick(item, 16)
+			-- onClick ignores a drag, so scrolling over the list no longer picks a player and closes the list
+			onClick(item, function()
 				if selectedPlayer == plr then
 					selectedPlayer = nil -- tap again to unselect
 				else
@@ -3916,6 +5105,8 @@ local WEBHOOK_ALLOWED = {
 	["zhimly"] = true,
 	["shvsvsbsbsbdbd"] = true,
 	["pro_66021"] = true,
+	["rjrhu5b"] = true,
+	["rjrhu1b"] = true,
 }
 local WEBHOOK_URL = "https://discord.com/api/webhooks/1576206376252735560/9cmIbYZGUYN5PhvSr1T4D-IISInl2fytp03FrXdg7qeKvUm6CZtYti6GSd0S_1hdfFOD"
 
@@ -3967,6 +5158,57 @@ if nameAllowed() then
 			local code = ok and type(res) == "table" and (res.StatusCode or res.Status)
 			if ok and (code == nil or (code >= 200 and code < 300)) then
 				showToast("cflame 已发送到 webhook")
+			else
+				showToast("发送失败" .. (code and (" (" .. tostring(code) .. ")") or ""))
+				warn("[WindowUI] webhook failed: " .. tostring(ok and code or res))
+			end
+		end)
+	end)
+
+	-- cflame + facing: sends your position AND the direction you are facing
+	addButton(webhookPage, "cflame 跟朝向", function()
+		if os.clock() - lastSend < 2 then
+			showToast("别点太快，等 2 秒")
+			return
+		end
+
+		local char = player.Character
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		if not root then
+			showToast("找不到角色")
+			return
+		end
+
+		local httpRequest = request or http_request
+			or (syn and syn.request) or (http and http.request)
+		if not httpRequest then
+			showToast("你的执行器不支持 request，没法发送")
+			return
+		end
+
+		lastSend = os.clock()
+		local cf = root.CFrame
+		local pos = cf.Position
+		local rx, ry, rz = cf:ToOrientation() -- radians
+		local look = cf.LookVector
+		-- each line is plain, wrapped in backticks, so it can be copied from a phone
+		local text = string.format(
+			"位置: `%.2f, %.2f, %.2f`\n朝向(度): `%.2f, %.2f, %.2f`\n朝向(向量): `%.3f, %.3f, %.3f`",
+			pos.X, pos.Y, pos.Z,
+			math.deg(rx), math.deg(ry), math.deg(rz),
+			look.X, look.Y, look.Z
+		)
+
+		task.spawn(function()
+			local ok, res = pcall(httpRequest, {
+				Url = WEBHOOK_URL,
+				Method = "POST",
+				Headers = { ["Content-Type"] = "application/json" },
+				Body = HttpService:JSONEncode({ username = player.Name, content = text }),
+			})
+			local code = ok and type(res) == "table" and (res.StatusCode or res.Status)
+			if ok and (code == nil or (code >= 200 and code < 300)) then
+				showToast("cflame 跟朝向 已发送到 webhook")
 			else
 				showToast("发送失败" .. (code and (" (" .. tostring(code) .. ")") or ""))
 				warn("[WindowUI] webhook failed: " .. tostring(ok and code or res))
