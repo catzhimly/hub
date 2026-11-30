@@ -874,6 +874,93 @@ local function onClick(button, fn)
 	button.MouseButton1Click:Connect(fire)
 end
 
+-- ===== 自动保存 (save system) =====
+-- Every switch and number row saves itself when YOU change it (click, + / -, typing) and is put back the next
+-- time the script runs. File: WindowUI_Save.json (needs an executor with writefile / readfile / isfile).
+-- Changes made by the script itself are not saved, except when the three job switches (saber / 发育 / Boss)
+-- turn themselves off. Kept in `shared` (no new top-level locals).
+do
+	local HttpService = game:GetService("HttpService")
+	local FILE = "WindowUI_Save.json"
+	local S = { data = {}, toggles = {}, rows = {}, used = {}, seq = 0, pending = false }
+	shared.WindowUI_save = S
+	S.jobKeys = { ["前置任务/获得saber"] = true, ["发育/发育"] = true, ["发育/打选中的Boss"] = true }
+	S.canFile = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
+
+	if S.canFile then
+		local ok, raw = pcall(function()
+			if isfile(FILE) then return readfile(FILE) end
+		end)
+		if ok and type(raw) == "string" then
+			local ok2, t = pcall(function() return HttpService:JSONDecode(raw) end)
+			if ok2 and type(t) == "table" then S.data = t end
+		end
+	else
+		warn("[WindowUI] save system off: this executor has no writefile/readfile/isfile.")
+	end
+	for _, e in pairs(S.data) do
+		if type(e) == "table" and type(e.t) == "number" and e.t > S.seq then S.seq = e.t end
+	end
+
+	function S.flush()
+		if not S.canFile then return end
+		local ok, err = pcall(function() writefile(FILE, HttpService:JSONEncode(S.data)) end)
+		if not ok then warn("[WindowUI] save failed: " .. tostring(err)) end
+	end
+
+	-- remember one value; written to the file 0.6 s later (many quick changes = one write)
+	function S.set(key, value)
+		S.seq += 1
+		S.data[key] = { v = value, t = S.seq }
+		if not S.pending then
+			S.pending = true
+			task.delay(0.6, function()
+				S.pending = false
+				S.flush()
+			end)
+		end
+	end
+
+	function S.makeKey(page, name)
+		local key = page.Name .. "/" .. name
+		local n = (S.used[key] or 0) + 1
+		S.used[key] = n
+		if n > 1 then key = key .. "#" .. n end
+		return key
+	end
+
+	-- delete everything that was saved (what is on screen now stays as it is)
+	function S.clear()
+		S.data = {}
+		S.seq = 0
+		if S.canFile then pcall(function() writefile(FILE, "{}") end) end
+	end
+
+	-- put the saved values back, oldest change first (so the Noclip switch that was touched last wins)
+	function S.restore(toast)
+		task.spawn(function()
+			if not player.Character then player.CharacterAdded:Wait() end
+			task.wait(1.5)
+			local list = {}
+			for _, r in ipairs(S.rows) do
+				local e = S.data[r.key]
+				if type(e) == "table" and e.v ~= nil then list[#list + 1] = { t = e.t or 0, v = e.v, apply = r.apply, key = r.key } end
+			end
+			for _, tg in ipairs(S.toggles) do
+				local e = S.data[tg.key]
+				if type(e) == "table" and e.v ~= nil then list[#list + 1] = { t = e.t or 0, v = e.v, apply = tg.apply, key = tg.key } end
+			end
+			table.sort(list, function(a, b) return a.t < b.t end)
+			for _, item in ipairs(list) do
+				local ok, err = pcall(item.apply, item.v)
+				if not ok then warn("[WindowUI] restore error (" .. item.key .. "): " .. tostring(err)) end
+				task.wait(0.05)
+			end
+			if #list > 0 and toast then toast("已读取保存的设置 (" .. #list .. ")") end
+		end)
+	end
+end
+
 -- A normal clickable button inside a page
 local function addButton(page, text, callback)
 	local b = Instance.new("TextButton")
@@ -901,6 +988,7 @@ end
 -- Returns the button and a setter: setState(true/false) switches it from code (same as a click).
 local function addToggle(page, text, default, callback)
 	local state = default
+	local saveKey = shared.WindowUI_save.makeKey(page, text)
 	local b = Instance.new("TextButton")
 	b.Size = UDim2.new(1, 0, 0, 36)
 	b.BackgroundColor3 = INACTIVE_COLOR
@@ -919,7 +1007,7 @@ local function addToggle(page, text, default, callback)
 	end
 	refresh()
 
-	local function setState(newState)
+	local function setState(newState, byUser)
 		if newState == state then return end
 		local old = state
 		state = newState
@@ -932,11 +1020,18 @@ local function addToggle(page, text, default, callback)
 				warn("[WindowUI] toggle error (" .. text .. "): " .. tostring(err))
 			end
 		end
+		-- save: what the user clicked, plus the job switches turning themselves off
+		local S = shared.WindowUI_save
+		if state == newState and (byUser or (not state and S.jobKeys[saveKey])) then
+			S.set(saveKey, state)
+		end
 	end
 
 	onClick(b, function()
-		setState(not state)
+		setState(not state, true)
 	end)
+	local S = shared.WindowUI_save
+	S.toggles[#S.toggles + 1] = { key = saveKey, apply = function(v) setState(v == true) end }
 	return b, setState
 end
 
@@ -1094,13 +1189,19 @@ local function addValueRow(page, name, minV, maxV, step, getValue, setValue)
 	row.Parent = page
 
 	local box -- the text box in the middle
+	local saveKey = shared.WindowUI_save.makeKey(page, name)
 
-	local function change(v)
+	local function change(v, silent)
 		setValue(math.clamp(math.floor(v + 0.5), minV, maxV))
 		if box and not box:IsFocused() then
 			box.Text = name .. ":  " .. getValue()
 		end
+		if not silent then shared.WindowUI_save.set(saveKey, getValue()) end
 	end
+	local S = shared.WindowUI_save
+	S.rows[#S.rows + 1] = { key = saveKey, apply = function(v)
+		if type(v) == "number" then change(v, true) end
+	end }
 
 	local function stepButton(text, anchorX, direction)
 		local b = Instance.new("TextButton")
@@ -1213,7 +1314,7 @@ addValueRow(playerPage, "跳跃高度", JUMP_MIN, JUMP_MAX, JUMP_STEP,
 
 -- ===== Fly (logic from FlyGuiV3) =====
 local flyEnabled = false
-local flySpeed = 1                                   -- like the "speeds" number in FlyGuiV3
+local flySpeed = 1                                    -- like the "speeds" number in FlyGuiV3
 local FLY_MIN, FLY_MAX, FLY_STEP = 1, 50, 1
 local flyConn = nil
 local flyObjects = {}
@@ -3361,6 +3462,7 @@ do
 	local BRING_RANGE = 300
 	local BRING_FEET_OFFSET = 17
 	local BRING_OWNER_CHECK_DIST = 300
+	local bringCount = 2 -- how many mobs (the nearest ones) are brought; set with the "bring数量" row
 
 	local bringMobsEnabled = false
 	local bringMobsConnection = nil
@@ -3445,27 +3547,29 @@ do
 
 				local enemyList = enemies:GetChildren()
 				bringStats.enemies = #enemyList
-				local inRangeNow = 0
-
+				-- collect the mobs in range, bring only the nearest `bringCount` of them
+				local candidates = {}
 				for i = 1, #enemyList do
 					local enemy = enemyList[i]
 					if enemy:IsA("Model") then
 						local c = GetBringMobsParts(enemy)
 						if c and c.hum.Health > 0 then
 							local distance = (c.root.Position - feet).Magnitude
-
 							if distance <= BRING_RANGE then
-								inRangeNow += 1
-								BringMobsClearCollide(enemy, c)
-								BringMobsFreeze(c)
-
-								if distance > 0.5 then
-									-- moves the mob whether or not other players are near it
-									c.root.CFrame = CFrame.new(feet)
-									bringStats.moved += 1
-								end
+								candidates[#candidates + 1] = { enemy = enemy, c = c, distance = distance }
 							end
 						end
+					end
+				end
+				table.sort(candidates, function(x, y) return x.distance < y.distance end)
+				local inRangeNow = math.min(#candidates, bringCount)
+				for i = 1, inRangeNow do
+					local cand = candidates[i]
+					BringMobsClearCollide(cand.enemy, cand.c)
+					BringMobsFreeze(cand.c)
+					if cand.distance > 0.5 then
+						cand.c.root.CFrame = CFrame.new(feet)
+						bringStats.moved += 1
 					end
 				end
 				bringStats.inRange = inRangeNow
@@ -3493,6 +3597,11 @@ do
 		end
 	end))
 
+	-- bring数量: how many mobs bring npc brings (1 - 10), right under the bring npc switch
+	addValueRow(mainPage, "bring数量", 1, 10, 1,
+		function() return bringCount end,
+		function(v) bringCount = v end)
+
 	-- ===== 发育设置: Noclip开关 (same switch as the one on the 玩家 page; sits above 水上行走) =====
 	local setNoclipMirror
 	setNoclipMirror = select(2, addToggle(mainPage, "Noclip开关", false, function(state)
@@ -3513,7 +3622,7 @@ end
 if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 tab)
 	local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-	local FARM_SPEED = 180   -- studs per second between two points
+	local FARM_SPEED = 195   -- studs per second between two points
 	local FARM_DWELL = 2     -- seconds to stay at each point
 	local STAGE2_EXTRA_HEIGHT = 15.74 -- added to the height of every stage 2 point
 
@@ -3522,6 +3631,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 	end
 
 	-- keyword = a word of the quest text ("Defeat 5 Bandits (0/5)"), to tell which quest is on
+	-- mobName (optional) = the exact name of the NPC to hunt: after the quest is taken you go to it, stay on it until it dies, then the next one with that name. Without it the stage flies round its points.
 	local STAGES = {
 		{
 			minLevel = 1,
@@ -3529,6 +3639,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "BanditQuest1",
 			questIndex = 1,
 			keyword = "bandit",
+			mobName = "Bandit",
 			points = { -- height 30.33
 				Vector3.new(1114.37, 30.33, 1590.79),
 				Vector3.new(1145.05, 30.33, 1677.90),
@@ -3545,6 +3656,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "JungleQuest",
 			questIndex = 1,
 			keyword = "monkey",
+			mobName = "Monkey",
 			points = { -- height of each point + 15.74
 				stage2Point(-1450.63, 30.50, 307.06),
 				stage2Point(-1300.36, 18.46, 84.38),
@@ -3560,6 +3672,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "JungleQuest",
 			questIndex = 2,
 			keyword = "gorilla",
+			mobName = "Gorilla",
 			points = { -- height of each point + 15.74
 				stage2Point(-1401.53, 26.70, -464.20),
 				stage2Point(-1386.77, 13.97, -579.97),
@@ -3573,6 +3686,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "BuggyQuest1",
 			questIndex = 1,
 			keyword = "pirate",
+			mobName = "Pirate",
 			points = { -- height of each point + 15.74
 				stage2Point(-1125.57, 17.37, 3962.17),
 				stage2Point(-1177.78, 17.37, 4024.27),
@@ -3586,6 +3700,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "BuggyQuest1",
 			questIndex = 2,
 			keyword = "brute",
+			mobName = "Brute",
 			points = { -- height of each point + 15.74
 				stage2Point(-945.51, 27.22, 4386.89),
 				stage2Point(-1095.00, 27.22, 4443.90),
@@ -3601,6 +3716,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "DesertQuest",
 			questIndex = 1,
 			keyword = "desert bandit",
+			mobName = "Desert Bandit",
 			points = { -- height of each point + 15.74
 				stage2Point(905.75, 5.97, 4466.55),
 				stage2Point(865.15, 5.97, 4537.11),
@@ -3614,6 +3730,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "DesertQuest",
 			questIndex = 2,
 			keyword = "desert officer",
+			mobName = "Desert Officer",
 			points = { -- height of each point + 15.74
 				stage2Point(1524.04, 13.80, 4098.80),
 				stage2Point(1607.35, 13.80, 4112.16),
@@ -3627,6 +3744,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "SnowQuest",
 			questIndex = 1,
 			keyword = "snow bandit",
+			mobName = "Snow Bandit",
 			points = { -- height of each point + 15.74
 				stage2Point(1265.80, 78.10, -1392.94),
 				stage2Point(1429.79, 78.10, -1442.70),
@@ -3641,6 +3759,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "SnowQuest",
 			questIndex = 2,
 			keyword = "snowman",
+			mobName = "Snowman",
 			points = { -- height of each point + 15.74
 				stage2Point(1147.48, 97.46, -1541.57),
 				stage2Point(1120.00, 97.46, -1675.63),
@@ -3654,6 +3773,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "MarineQuest2",
 			questIndex = 1,
 			keyword = "chief petty",
+			mobName = "Chief Petty Officer",
 			points = { -- height of each point + 15.74
 				stage2Point(-4826.77, 14.28, 4195.07),
 				stage2Point(-4937.32, 5.95, 3996.16),
@@ -3668,6 +3788,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "SkyQuest",
 			questIndex = 1,
 			keyword = "sky bandit",
+			mobName = "Sky Bandit",
 			points = { -- height of each point + 15.74
 				stage2Point(-5229.61, 279.46, -1071.94),
 				stage2Point(-5159.39, 279.26, -920.01),
@@ -3681,6 +3802,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "SkyQuest",
 			questIndex = 2,
 			keyword = "dark master",
+			mobName = "Dark Master",
 			points = { -- height of each point + 15.74
 				stage2Point(-5266.24, 501.58, -459.05),
 				stage2Point(-5201.32, 501.58, -345.85),
@@ -3694,6 +3816,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "PrisonerQuest",
 			questIndex = 1,
 			keyword = "prisoner",
+			mobName = "Prisoner",
 			points = { -- height of each point + 15.74
 				stage2Point(5052.37, 10.39, 568.21),
 				stage2Point(5197.53, 9.57, 413.92),
@@ -3708,6 +3831,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "PrisonerQuest",
 			questIndex = 2,
 			keyword = "dangerous prisoner",
+			mobName = "Dangerous Prisoner",
 			points = { -- height of each point + 15.74
 				stage2Point(5274.37, 19.94, 680.62),
 				stage2Point(5388.52, 19.94, 675.91),
@@ -3721,6 +3845,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "ColosseumQuest",
 			questIndex = 1,
 			keyword = "toga warrior",
+			mobName = "Toga Warrior",
 			points = { -- height of each point + 15.74
 				stage2Point(-1536.91, 12.28, -2786.52),
 				stage2Point(-1619.62, 12.28, -2673.38),
@@ -3735,6 +3860,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "ColosseumQuest",
 			questIndex = 2,
 			keyword = "gladiator",
+			mobName = "Gladiator",
 			points = { -- height of each point + 15.74
 				stage2Point(-1117.5, 12.28, -3013.79),
 				stage2Point(-1255.96, 12.28, -3061.62),
@@ -3749,6 +3875,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "MagmaQuest",
 			questIndex = 1,
 			keyword = "military soldier",
+			mobName = "Military Soldier",
 			points = { -- height of each point + 15.74
 				stage2Point(-5270.47, 18.54, 8548.07),
 				stage2Point(-5341.61, 18.54, 8628.83),
@@ -3762,6 +3889,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "MagmaQuest",
 			questIndex = 2,
 			keyword = "military spy",
+			mobName = "Military Spy",
 			points = { -- height of each point + 15.74
 				stage2Point(-5922.76, 77.39, 8735.72),
 				stage2Point(-5764.28, 77.39, 8817.35),
@@ -3775,6 +3903,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "FishmanQuest",
 			questIndex = 1,
 			keyword = "fishman warrior",
+			mobName = "Fishman Warrior",
 			preSteps = { -- go here first (only when you are far from the quest NPC)
 				{ pos = Vector3.new(61403.95, 25.01, 1632.32) },
 			},
@@ -3789,6 +3918,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "FishmanQuest",
 			questIndex = 2,
 			keyword = "fishman commando",
+			mobName = "Fishman Commando",
 			preSteps = { -- go here first (only when you are far from the quest NPC)
 				{ pos = Vector3.new(61403.95, 25.01, 1632.32) },
 			},
@@ -3804,6 +3934,10 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "SkyExp1Quest",
 			questIndex = 1,
 			keyword = "guard",
+			mobName = "God's Guard",
+			preSteps = { -- go here first (only when you are far from the quest NPC): wait 2 s, then the quest place
+				{ pos = Vector3.new(61175.81, 1.73, 1955.45), wait = 2 },
+			},
 			points = { -- height of each point + 15.74
 				stage2Point(-4181.55, 1087.2, -278.51),
 				stage2Point(-4082.0, 1087.2, -415.09),
@@ -3816,6 +3950,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "SkyExp1Quest",
 			questIndex = 2,
 			keyword = "shanda",
+			mobName = "Shanda",
 			preSteps = { -- go here first (only when you are far from the quest NPC)
 				{ pos = Vector3.new(-4233.25, 1092.53, -365.78), clicks = 3 },
 				{ pos = Vector3.new(-4203.21, 1092.53, -367.57), clicks = 5 },
@@ -3832,6 +3967,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "SkyExp2Quest",
 			questIndex = 2,
 			keyword = "royal squad",
+			mobName = "Royal Squad",
 			points = { -- height of each point + 15.74
 				stage2Point(-6888.64, 5552.62, 1268.74),
 				stage2Point(-6700.92, 5549.54, 1309.38),
@@ -3845,6 +3981,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "SkyExp2Quest",
 			questIndex = 3,
 			keyword = "royal soldier",
+			mobName = "Royal Soldier",
 			points = { -- height of each point + 15.74
 				stage2Point(-7156.14, 5540.65, 921.75),
 				stage2Point(-6941.8, 5540.65, 843.96),
@@ -3857,6 +3994,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "FountainQuest",
 			questIndex = 1,
 			keyword = "galley pirate",
+			mobName = "Galley Pirates",
 			points = { -- height of each point + 15.74
 				stage2Point(5381.94, 76.16, 3981.61),
 				stage2Point(5462.83, 76.16, 4116.26),
@@ -3871,6 +4009,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questName = "FountainQuest",
 			questIndex = 2,
 			keyword = "galley captain",
+			mobName = "Galley Captain",
 			points = { -- height of each point + 15.74
 				stage2Point(5397.02, 76.16, 4692.68),
 				stage2Point(5389.67, 76.16, 4844.27),
@@ -4364,7 +4503,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		{ pos = Vector3.new(-1703.92, 30.83, 472.79), wait = 0.5 },
 		{ pos = Vector3.new(-1524.33, 24.54, -615.54), wait = 0.5 },
 		{ pos = Vector3.new(-1300.05, 6.02, -802.66), wait = 0.5 },
-		{ pos = Vector3.new(-1680.27, 20.54, 170.95), face = { 0.00, -55.71, 0.00 }, clickUntil = "torch" }, -- face this way and keep clicking until a Torch is in your backpack,
+		{ pos = Vector3.new(-1679.42, 20.54, 170.97), face = { -0.00, -59.32, -0.00 }, clickUntil = "torch" }, -- face this way and keep clicking until a Torch is in your backpack,
 		{ pos = Vector3.new(1122.02, -0.02, 4387.93), face = { 0.00, 105.22, 0.00 }, torch = true, clicks = 1, wait = 5 }, -- hold the Torch from your backpack, click, wait 5 s
 		{ pos = Vector3.new(1109.74, 6.09, 4402.37) }, -- go to this cflame, no waiting, then step 9
 		{ pos = Vector3.new(1329.57, 48.36, -1287.90), face = { -41.69, 19.50, 3.50 }, cup = true, wait = 1 }, -- hold the Cup from your backpack
@@ -4497,8 +4636,9 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		local myToken = farmToken
 		local function alive() return myToken == farmToken end
 
-		-- bring npc is on while farming; 自动攻击 stays off until the quest is taken
-		if setBringNpc then setBringNpc(true) end
+		-- bring npc stays OFF while going to the quest NPC and taking the quest; it is switched on once you
+		-- have arrived at the mobs. 自动攻击 stays off until the quest is taken
+		if setBringNpc then setBringNpc(false) end
 		if setAutoAttack then setAutoAttack(false) end
 
 		local stage = pickStage()
@@ -4510,6 +4650,68 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			mover.arrived = false
 			while alive() and not mover.arrived do
 				if abortFn and abortFn() then return end
+				task.wait(0.1)
+			end
+		end
+
+		-- Stages that have a mobName (a field in STAGES, e.g. mobName = "Bandit"): after the quest is taken you go
+		-- to that NPC (hover MOB_HEIGHT above it), stay on it until it dies, then go to the next one with the same
+		-- name. Returns when abortFn() is true (quest done / level up) or the farm is switched off.
+		local MOB_HEIGHT = STAGE2_EXTRA_HEIGHT
+		local function mobRoot(m) return m and (m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart) end
+		-- name match ignores case, spaces, punctuation and a trailing "s" ("Galley Pirates" also finds "Galley Pirate")
+		local function normName(n)
+			n = string.lower(tostring(n)):gsub("[^%w]", "")
+			return (n:gsub("s$", ""))
+		end
+		local function nearestMob(name)
+			local c = player.Character
+			local me = c and c:FindFirstChild("HumanoidRootPart")
+			if not me then return nil end
+			local wanted = normName(name)
+			local function best(container)
+				local bestMob, bestDist
+				if container then
+					for _, m in ipairs(container:GetChildren()) do
+						if m:IsA("Model") and normName(m.Name) == wanted and bossIsAlive(m) then
+							local r = mobRoot(m)
+							if r then
+								local d = (r.Position - me.Position).Magnitude
+								if not bestDist or d < bestDist then bestMob, bestDist = m, d end
+							end
+						end
+					end
+				end
+				return bestMob
+			end
+			-- the loaded ones first; if none, the ones kept in ReplicatedStorage (far away)
+			return best(workspace:FindFirstChild("Enemies")) or best(game:GetService("ReplicatedStorage"))
+		end
+
+		local function huntStageMob(st, abortFn)
+			local current
+			local waitingAtSpawn = false
+			local assigned = false -- true once a mob / spawn point is the target (so the quest NPC spot does not count)
+			while alive() and not abortFn() do
+				if not (current and bossIsAlive(current)) then
+					current = nearestMob(st.mobName) -- the old one died: take the next one
+					if current then
+						waitingAtSpawn = false
+						mover.arrived = false -- fly to the new one
+					end
+				end
+				local r = mobRoot(current)
+				if current and r then
+					mover.target = r.Position + Vector3.new(0, MOB_HEIGHT, 0) -- follows it, stays there until it dies
+				elseif not waitingAtSpawn and st.points and st.points[1] then
+					-- none alive right now: wait at the first farm point of this stage, keep looking
+					waitingAtSpawn = true
+					mover.target = st.points[1]
+					mover.arrived = false
+				end
+				if (current and r) or waitingAtSpawn then assigned = true end
+				-- bring npc: off while flying to the mob, on once you are there
+				if setBringNpc then setBringNpc(assigned and mover.arrived) end
 				task.wait(0.1)
 			end
 		end
@@ -4546,6 +4748,10 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 					for _, step in ipairs(st.preSteps) do
 						if not alive() then return end
 						moveTo(step.pos)
+						if step.wait then
+							local untilTime = os.clock() + step.wait
+							while alive() and os.clock() < untilTime do task.wait(0.1) end
+						end
 						if step.clicks and step.clicks > 0 then
 							task.wait(0.5)
 							clickScreen(step.clicks)
@@ -4583,6 +4789,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 				if not questTaken then
 					-- quest finished (or not taken yet): 自动攻击 off, go straight to the quest NPC
 					if setAutoAttack then setAutoAttack(false) end
+					if setBringNpc then setBringNpc(false) end -- no bring while flying to / taking the quest
 					goToQuest(stage)
 					for attempt = 1, 5 do
 						if not alive() then return end
@@ -4615,9 +4822,15 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 				else
 					-- quest taken: fly to the next point; the quest and the level are watched the whole time
 					local function leave() return questFinished() or stageChanged() end
+					if stage.mobName and stage.mobName ~= "" then
+						huntStageMob(stage, leave) -- stay on the named NPC until it dies, then the next one
+						if not alive() then return end
+						questTaken = false
+					else
 					local points = stage.points
 					moveTo(points[pointIdx], leave) -- stops flying the moment the quest is done / level goes up
 					if not alive() then return end
+					if not leave() and setBringNpc then setBringNpc(true) end -- arrived at the farm point: bring on
 
 					if leave() then
 						questTaken = false -- quest done: go and take a new one, then keep farming
@@ -4632,6 +4845,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 							pointIdx = pointIdx % #points + 1
 						end
 					end
+					end -- (end of the points branch)
 				end
 				task.wait(0.1)
 			end
@@ -5342,6 +5556,15 @@ if nameAllowed() then
 end
 
 showPage(isFarmGame and "发育设置" or "玩家") -- default tab
+
+-- 清除保存: forget the saved settings (the switches on screen stay as they are)
+addButton(settingsPage, "清除保存的设置", function()
+	shared.WindowUI_save.clear()
+	showToast("已清除保存的设置")
+end)
+
+-- put the saved settings back (after everything above exists)
+shared.WindowUI_save.restore(showToast)
 
 -- Open button (shown when the window is closed) - a round picture button
 -- The picture is stored inside this script as base64 (no upload needed).
