@@ -1099,6 +1099,10 @@ if isFarmGame then
 end
 addTab("玩家", playerPage)
 addTab("透视", espPage)
+if isFarmGame then -- webhook tab: same game ids as 发育, no account name needed (sits right above 设置)
+	shared.WindowUI_webhookPage = makePage("webhook")
+	addTab("webhook", shared.WindowUI_webhookPage)
+end
 addTab("设置", settingsPage)
 
 -- ===== 前置任务 page =====
@@ -3876,7 +3880,8 @@ do
 			end)
 		end)
 
-		addToggle(mainPage, "自动重新注入", DEFAULT_AUTO_EXECUTE, function(state)
+		-- moved to the 设置 page: LayoutOrder 9000 = under the last feature of that page
+		;(addToggle(settingsPage, "自动重新注入", DEFAULT_AUTO_EXECUTE, function(state)
 			SaveAutoExecute(state)
 			if state then
 				if not QueueFunction then
@@ -3888,7 +3893,7 @@ do
 			else
 				showToast("已关闭自动执行")
 			end
-		end)
+		end)).LayoutOrder = 9000
 
 		-- queue once at load so the loader is already waiting when a hop happens (also covers game-made teleports);
 		-- it only fires on the next teleport, so leaving and re-joining will not inject
@@ -6301,8 +6306,8 @@ end
 
 if nameAllowed() then
 	local HttpService = game:GetService("HttpService")
-	local webhookPage = makePage("webhook")
-	addTab("webhook", webhookPage)
+	local webhookPage = makePage("webhook(账号)")
+	addTab("webhook(账号)", webhookPage)
 
 	local lastSend = 0
 	local cflameBtn
@@ -6523,6 +6528,154 @@ if nameAllowed() then
 			end
 		end)
 	end)
+end
+
+-- ===== webhook 页 (own tab above 设置; only in the 发育 game ids; no account name needed) =====
+-- Order on the page:  webhook链接 / 发送间隔 / 自动发送webhook开关
+-- When the switch is ON it sends to the link:  ||名字||  /  等级  /  背包里的水果  (right away, then every X minutes)
+if isFarmGame then
+	(function() -- own function = own local limit (the main chunk is almost full)
+		local HttpService = game:GetService("HttpService")
+		local S = shared.WindowUI_save
+		local wp = shared.WindowUI_webhookPage
+
+		-- 1) the webhook link box
+		local urlBox = Instance.new("TextBox")
+		urlBox.Name = "WebhookUrlBox"
+		urlBox.Size = UDim2.new(1, 0, 0, 36)
+		urlBox.BackgroundColor3 = Color3.fromRGB(70, 70, 86)
+		urlBox.Font = Enum.Font.GothamMedium
+		urlBox.TextSize = 15
+		urlBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+		urlBox.PlaceholderText = "在这里放 webhook 链接"
+		urlBox.PlaceholderColor3 = Color3.fromRGB(170, 170, 185)
+		urlBox.Text = ""
+		urlBox.ClearTextOnFocus = false
+		urlBox.TextXAlignment = Enum.TextXAlignment.Left
+		urlBox.TextTruncate = Enum.TextTruncate.AtEnd
+		urlBox.LayoutOrder = #wp:GetChildren()
+		urlBox.Parent = wp
+		round(urlBox, 18)
+		local urlPad = Instance.new("UIPadding")
+		urlPad.PaddingLeft = UDim.new(0, 14)
+		urlPad.PaddingRight = UDim.new(0, 14)
+		urlPad.Parent = urlBox
+
+		-- the link is saved / restored like the other settings
+		local urlKey = S.makeKey(wp, "webhook链接")
+		urlBox.FocusLost:Connect(function()
+			urlBox.Text = string.gsub(urlBox.Text, "%s+", "")
+			S.set(urlKey, urlBox.Text)
+		end)
+		S.rows[#S.rows + 1] = { key = urlKey, apply = function(v)
+			if type(v) == "string" then urlBox.Text = v end
+		end }
+
+		-- 2) how often (minutes)
+		local intervalMin = 5
+		addValueRow(wp, "发送间隔(分钟)", 1, 1440, 1,
+			function() return intervalMin end,
+			function(v) intervalMin = v end)
+
+		-- what gets sent
+		local function getLevel()
+			local data = player:FindFirstChild("Data")
+			local lv = data and data:FindFirstChild("Level")
+			return lv and tonumber(lv.Value) or nil
+		end
+
+		local function getFruitText()
+			local counts, names = {}, {}
+			local containers = {}
+			local backpack = player:FindFirstChild("Backpack")
+			if backpack then containers[#containers + 1] = backpack end
+			if player.Character then containers[#containers + 1] = player.Character end -- the one in your hand
+			for _, container in ipairs(containers) do
+				for _, tool in ipairs(container:GetChildren()) do
+					if tool:IsA("Tool") and string.find(tool.Name, "Fruit", 1, true) then
+						local key = tool:GetAttribute("OriginalName") or tool.Name
+						if not counts[key] then
+							counts[key] = 0
+							names[#names + 1] = key
+						end
+						counts[key] += 1
+					end
+				end
+			end
+			if #names == 0 then return "无" end
+			table.sort(names)
+			local parts = {}
+			for _, n in ipairs(names) do
+				parts[#parts + 1] = counts[n] > 1 and (n .. " x" .. counts[n]) or n
+			end
+			return table.concat(parts, ", ")
+		end
+
+		local function buildMessage()
+			local lv = getLevel()
+			return "||" .. player.Name .. "||\n"
+				.. "等级: " .. (lv and tostring(lv) or "?") .. "\n"
+				.. "背包水果: " .. getFruitText()
+		end
+
+		local function sendNow(toastOk)
+			local url = string.gsub(urlBox.Text, "%s+", "")
+			local httpRequest = request or http_request or (syn and syn.request) or (http and http.request)
+			if not httpRequest then
+				showToast("你的执行器不支持 request，没法发送")
+				return false
+			end
+			local text = buildMessage()
+			if #text > 2000 then text = string.sub(text, 1, 2000) end -- Discord limit
+			local ok, res = pcall(httpRequest, {
+				Url = url,
+				Method = "POST",
+				Headers = { ["Content-Type"] = "application/json" },
+				Body = HttpService:JSONEncode({
+					username = player.Name,
+					content = text,
+					allowed_mentions = { parse = {} }, -- nobody gets pinged
+				}),
+			})
+			local code = ok and type(res) == "table" and (res.StatusCode or res.Status)
+			if ok and (code == nil or (code >= 200 and code < 300)) then
+				if toastOk then showToast("webhook 已发送") end
+				return true
+			end
+			showToast("webhook 发送失败" .. (code and (" (" .. tostring(code) .. ")") or ""))
+			warn("[WindowUI] webhook failed: " .. tostring(ok and code or res))
+			return false
+		end
+
+		-- 3) the ON/OFF switch
+		local gen = 0
+		addToggle(wp, "自动发送webhook", false, function(state)
+			gen += 1
+			if not state then
+				showToast("已关闭自动发送webhook")
+				return
+			end
+			local myGen = gen
+			local function validUrl()
+				return string.match(urlBox.Text, "^https?://%S+$") ~= nil
+			end
+			if not validUrl() then
+				showToast("先在上面填写 webhook 链接")
+			end
+			task.spawn(function()
+				local first, elapsed = true, 0
+				while gen == myGen do
+					-- sends right away (as soon as the link is valid), then every X minutes
+					if validUrl() and (first or elapsed >= intervalMin * 60) then
+						sendNow(first)
+						first, elapsed = false, 0
+					end
+					task.wait(1)
+					elapsed += 1
+				end
+			end)
+		end)
+	end)()
 end
 
 showPage(isFarmGame and "发育设置" or "玩家") -- default tab
