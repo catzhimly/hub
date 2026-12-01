@@ -3774,106 +3774,136 @@ do
 		end)
 	end
 
-	-- ===== 发育设置: 自动重新注入 (same principle as findfruit) =====
-	-- The script is queued with queue_on_teleport before a teleport (换服务器 / 重进服务器). The queued code waits for
-	-- the game, downloads the script from SCRIPT_URL (3 tries, 2 s apart), runs it with loadstring + pcall and shows a
-	-- notification when something fails. Put the link of your own copy of this script in SCRIPT_URL, or set
-	-- getgenv().WindowUI_URL = "link" before you run the script. If there is no link, the queued code reads the
-	-- script from your executor's workspace folder (WindowUI3.txt / WindowUI3.lua) instead.
+	-- ===== 发育设置: 自动重新注入 (copied from findfruit: SCRIPT_URL / BuildScriptLoadstring / QueueReExecute) =====
+	-- Like findfruit it is ON by default (env flag > "WindowUI_Hub.file" > default true). The script queues the
+	-- loader code with queue_on_teleport; after the teleport the code waits for the game, downloads SCRIPT_URL
+	-- (3 tries, 2 s apart), runs it with loadstring + pcall and shows a notification when it fails.
 	do
-		local SCRIPT_URL = "https://raw.githubusercontent.com/catzhimly/hub/refs/heads/main/cathub" -- the link (raw text) of this script
-		local FLAG_FILE = "WindowUI_AutoReinject.txt"
-		local FILE_NAMES = { "WindowUI3.txt", "WindowUI3.lua", "WindowUI.txt", "WindowUI.lua" }
-		local reinjectOn = false
-		local queuedSource = nil
-		local function getQueueFn()
-			if type(queue_on_teleport) == "function" then return queue_on_teleport end
-			if type(queueonteleport) == "function" then return queueonteleport end
-			if type(syn) == "table" and type(syn.queue_on_teleport) == "function" then return syn.queue_on_teleport end
-			return nil
+		local SCRIPT_URL = "https://raw.githubusercontent.com/catzhimly/hub/refs/heads/main/cathub"
+		local DEFAULT_AUTO_EXECUTE = true
+		local FLAG_FILE = "WindowUI_Hub.file"
+		local AEnv = (getgenv and getgenv()) or _G
+
+		-- ResolveQueueFunction
+		local QueueFunction, QueueApiName = nil, "none"
+		if type(queue_on_teleport) == "function" then
+			QueueFunction, QueueApiName = queue_on_teleport, "queue_on_teleport"
+		elseif type(queueonteleport) == "function" then
+			QueueFunction, QueueApiName = queueonteleport, "queueonteleport"
+		elseif type(syn) == "table" and type(syn.queue_on_teleport) == "function" then
+			QueueFunction, QueueApiName = syn.queue_on_teleport, "syn.queue_on_teleport"
 		end
-		local function buildStub()
-			local url = SCRIPT_URL
-			if url == "" then
-				pcall(function() url = tostring((getgenv and getgenv().WindowUI_URL) or "") end)
+
+		-- ReadAutoExecute
+		local function ReadAutoExecute()
+			if type(AEnv) == "table" and type(AEnv.WindowUI_AutoExecute) == "boolean" then
+				return AEnv.WindowUI_AutoExecute
 			end
-			local names = {}
-			for _, n in ipairs(FILE_NAMES) do names[#names + 1] = string.format("%q", n) end
-			return table.concat({
+			if isfile and isfile(FLAG_FILE) then
+				local success, content = pcall(function() return readfile(FLAG_FILE) end)
+				if success and type(content) == "string" and content ~= "" then
+					return content == "true"
+				end
+			end
+			return DEFAULT_AUTO_EXECUTE
+		end
+		local autoExecute = ReadAutoExecute()
+
+		-- SaveAutoExecute
+		local function SaveAutoExecute(value)
+			autoExecute = value
+			if type(AEnv) == "table" then AEnv.WindowUI_AutoExecute = value end
+			pcall(function() writefile(FLAG_FILE, value and "true" or "false") end)
+		end
+
+		-- BuildScriptLoadstring
+		local function BuildScriptLoadstring()
+			local failLabel = "自动执行失败: "
+			local lines = {
 				"task.spawn(function()",
 				"    repeat task.wait() until game:IsLoaded()",
-				"    local on = true",
-				"    pcall(function() if isfile and isfile(" .. string.format("%q", FLAG_FILE) .. ") then on = readfile(" .. string.format("%q", FLAG_FILE) .. ") == 'true' end end)",
-				"    if not on then return end",
+				-- the switch was turned off after this code was queued: do nothing
+				string.format("    local off = false pcall(function() if isfile and isfile(%q) and readfile(%q) == 'false' then off = true end end)", FLAG_FILE, FLAG_FILE),
+				"    if off then return end",
+				"    getgenv().WindowUI_AutoExecute = true",
+				string.format("    local url = %q", SCRIPT_URL),
 				"    local src, lastErr = nil, nil",
-				"    local url = " .. string.format("%q", url),
-				"    if url ~= '' then",
-				"        for attempt = 1, 3 do",
-				"            local ok, fetched = pcall(function() return game:HttpGet(url) end)",
-				"            if ok and type(fetched) == 'string' and #fetched > 0 then",
-				"                src = fetched",
-				"                break",
-				"            end",
-				"            lastErr = fetched",
-				"            task.wait(2)",
+				"    for attempt = 1, 3 do",
+				"        local ok, fetched = pcall(function() return game:HttpGet(url) end)",
+				'        if ok and type(fetched) == "string" and #fetched > 0 then',
+				"            src = fetched",
+				"            break",
 				"        end",
-				"    end",
-				"    if not src then",
-				"        for _, name in ipairs({ " .. table.concat(names, ", ") .. " }) do",
-				"            if not src and isfile and isfile(name) then",
-				"                local ok, c = pcall(readfile, name)",
-				"                if ok and type(c) == 'string' and #c > 0 then src = c end",
-				"            end",
-				"        end",
+				"        lastErr = fetched",
+				"        task.wait(2)",
 				"    end",
 				"    if src then",
 				"        local fn, loadErr = loadstring(src)",
 				"        if fn then",
 				"            local runOk, runErr = pcall(fn)",
-				"            if not runOk then lastErr = runErr else lastErr = nil end",
+				"            if not runOk then lastErr = runErr end",
 				"        else",
 				"            lastErr = loadErr",
 				"        end",
-				"    else",
-				"        lastErr = lastErr or 'no script link / file'",
 				"    end",
 				"    if lastErr then",
-				"        pcall(function() game:GetService('StarterGui'):SetCore('SendNotification', { Title = 'WindowUI', Text = '自动执行失败: ' .. tostring(lastErr), Duration = 12 }) end)",
+				string.format('        pcall(function() game:GetService("StarterGui"):SetCore("SendNotification", { Title = "WindowUI", Text = %q .. tostring(lastErr), Duration = 12 }) end)', failLabel),
 				"    end",
 				"end)",
-			}, "\n")
+			}
+			return table.concat(lines, "\n")
 		end
-		-- queue again only when the code changed (the same code twice would run the script twice)
-		local function queueReinject()
-			if not reinjectOn then return false end
-			local q = getQueueFn()
-			if not q then return false end
-			local code = buildStub()
-			if queuedSource == code then return true end
-			local ok = pcall(q, code)
-			if ok then queuedSource = code end
+		local ScriptLoadstring = BuildScriptLoadstring()
+
+		-- QueueReExecute
+		local LastQueuedSource = nil
+		local function QueueReExecute()
+			if autoExecute == false then return false end
+			if not QueueFunction then return false end
+			if LastQueuedSource == ScriptLoadstring then return true end
+			local ok = select(1, pcall(QueueFunction, ScriptLoadstring))
+			if ok then LastQueuedSource = ScriptLoadstring end
 			return ok
 		end
-		-- also right when a teleport starts (the game's own server hop / rejoin)
+		print(string.format("[WindowUI] queue api: %s | auto execute: %s", QueueApiName, tostring(autoExecute)))
+
+		-- findfruit calls QueueReExecute right before its own teleport; here the teleport can also come from the
+		-- game, so it is queued when the script loads, when the switch goes on and when a teleport starts
 		pcall(function()
 			player.OnTeleport:Connect(function(state)
 				if state == Enum.TeleportState.Started or state == Enum.TeleportState.RequestedFromServer then
-					queueReinject()
+					QueueReExecute()
 				end
 			end)
 		end)
-		addToggle(mainPage, "自动重新注入", false, function(state)
-			pcall(function()
-				if type(writefile) == "function" then writefile(FLAG_FILE, state and "true" or "false") end
-			end)
-			reinjectOn = state
-			if not state then return end -- the queued code reads the flag file and does nothing when it says false
-			if not getQueueFn() then
-				reinjectOn = false
-				showToast("这个执行器没有 queue_on_teleport，不能自动重新注入")
-				error("no queue_on_teleport")
+
+		addToggle(mainPage, "自动重新注入", DEFAULT_AUTO_EXECUTE, function(state)
+			SaveAutoExecute(state)
+			if state then
+				if not QueueFunction then
+					showToast("未检测到队列API，跳服后无法自动执行")
+					return
+				end
+				QueueReExecute()
+				showToast("已开启自动执行")
+			else
+				showToast("已关闭自动执行")
 			end
-			queueReinject()
+		end)
+
+		-- end of findfruit: write the flag file and queue once at the start
+		task.spawn(function()
+			task.wait()
+			if autoExecute then
+				if not QueueFunction then
+					showToast("未检测到队列API，跳服后无法自动执行")
+					return
+				end
+				pcall(function() writefile(FLAG_FILE, "true") end)
+				QueueReExecute()
+			else
+				pcall(function() writefile(FLAG_FILE, "false") end)
+			end
 		end)
 	end
 
