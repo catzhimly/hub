@@ -1105,6 +1105,8 @@ local FARM_GAME_IDS = {
 local isFarmGame = FARM_GAME_IDS[game.PlaceId] == true or FARM_GAME_IDS[game.GameId] == true
 addTab("公告", noticePage)
 if isFarmGame then
+	shared.WindowUI_shopPage = makePage("商店") -- 商店 sits right above 发育设置 (kept in shared: the main chunk is near the 200 locals limit)
+	addTab("商店", shared.WindowUI_shopPage)
 	addTab("发育设置", mainPage)
 	addTab("发育", farmPage)
 	addTab("前置任务", prePage)
@@ -4255,8 +4257,8 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questIndex = 1,
 			keyword = "guard",
 			mobName = "God's Guard",
-			preSteps = { -- go here first (only when you are far from the quest NPC): wait 2 s, then the quest place
-				{ pos = Vector3.new(61175.81, 1.73, 1955.45), wait = 2 },
+			preSteps = { -- go here first (the Underwater City exit point; only when you are far from the quest NPC): wait 2 s, then the quest place
+				{ pos = Vector3.new(61170.0469, -2, 1952.83398), wait = 2 }, -- leaving Underwater City: go to this exit point first (do not fly straight out)
 			},
 			points = { -- height of each point + 15.74
 				stage2Point(-4181.55, 1087.2, -278.51),
@@ -5106,6 +5108,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			if setNoclipSwitch then setNoclipSwitch(false) end
 			return
 		end
+		if shared.WindowUI_shopStop then pcall(shared.WindowUI_shopStop) end -- 商店 flights use the same mover: stop them first
 		if setNoclipSwitch then setNoclipSwitch(true) end -- noclip on while farming
 		local myToken = farmToken
 		local function alive() return myToken == farmToken end
@@ -5382,6 +5385,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			end
 		end)
 	end)
+	shared.WindowUI_setFarmSwitch = setFarmSwitch -- 商店 uses it: the mover follows one job at a time
 
 	-- ===== 打Boss (发育 page, right under 发育): pick a boss that is in the server, then go and kill it =====
 	-- Bosses are found in Workspace.Enemies by name. Add / remove names in this list if you need to.
@@ -5846,6 +5850,219 @@ end)
 
 addToggle(espPage, "透视全部玩家", false, espAll.set)
 
+-- ===== 商店 page (from the Shop of devaurorabananacat): Misc buttons / Fighting / Abilities. Only in the 发育 game ids =====
+-- The fighting styles fly to the teacher NPC with the shared mover and buy when you are next to it (switch OFF to stop).
+if isFarmGame then
+	(function() -- own function = own local limit (the main chunk is almost full)
+		local ReplicatedStorage = game:GetService("ReplicatedStorage")
+		local page = shared.WindowUI_shopPage
+		local mover = shared.WindowUI_mover
+
+		local function commF()
+			local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+			return remotes and remotes:FindFirstChild("CommF_")
+		end
+		-- CommF_:InvokeServer(...) in a pcall; returns ok, result
+		local function invoke(...)
+			local args = table.pack(...)
+			local cf = commF()
+			if not cf then
+				showToast("找不到 CommF_")
+				return false
+			end
+			local ok, res = pcall(function() return cf:InvokeServer(table.unpack(args, 1, args.n)) end)
+			if not ok then warn("[WindowUI] 商店 remote failed: " .. tostring(res)) end
+			return ok, res
+		end
+
+		-- a small heading line between the groups
+		local function addLabel(text)
+			local l = Instance.new("TextLabel")
+			l.Size = UDim2.new(1, 0, 0, 24)
+			l.BackgroundTransparency = 1
+			l.Font = Enum.Font.GothamBold
+			l.TextSize = 15
+			l.TextColor3 = Color3.fromRGB(168, 216, 255)
+			l.TextXAlignment = Enum.TextXAlignment.Left
+			l.Text = text
+			l.LayoutOrder = #page:GetChildren()
+			l.Parent = page
+		end
+
+		-- ===== Misc buttons (no heading line) =====
+		local REDEEM_CODES = {
+			"EASTEREXP",
+			"BANEXPLOIT",
+			"NOMOREHACKS",
+			"WildDares",
+			"BossBuild",
+			"GetPranked",
+			"EARN_FRUITS",
+			"Sub2UncleKizaru",
+			"FIGHT4FRUIT",
+			"kittgaming",
+			"TRIPLEABUSE",
+			"Sub2CaptainMaui",
+			"Sub2Fer999",
+			"Enyu_is_Pro",
+			"Magicbus",
+			"JCWK",
+			"Starcodeheo",
+			"Bluxxy",
+			"SUB2GAMERROBOT_EXP1",
+			"Sub2NoobMaster123",
+			"Sub2Daigrock",
+			"Axiore",
+			"TantaiGaming",
+			"StrawHatMaine",
+			"Sub2OfficialNoobie",
+			"TheGreatAce",
+			"SEATROLLIN",
+			"24NOADMIN",
+			"ADMIN_TROLL",
+			"NEWTROLL",
+			"SECRET_ADMIN",
+			"staffbattle",
+			"NOEXPLOIT",
+			"NOOB2ADMIN",
+			"CODESLIDE",
+			"fruitconcepts",
+		}
+		addButton(page, "Redeem Code", function()
+			task.spawn(function()
+				local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+				local redeem = remotes and remotes:FindFirstChild("Redeem")
+				if not redeem then showToast("找不到 Redeem") return end
+				for _, code in ipairs(REDEEM_CODES) do
+					pcall(function() redeem:InvokeServer(code) end)
+					task.wait(0.1)
+				end
+				showToast("已尝试兑换全部代码")
+			end)
+		end)
+		addButton(page, "Teleport Old World", function() invoke("TravelMain") end)
+		addButton(page, "Teleport New World", function() invoke("TravelDressrosa") end)
+		addButton(page, "Teleport Third Sea", function() invoke("TravelZou") end)
+		addButton(page, "Buy Dual Flintlock", function() invoke("BuyItem", "Dual Flintlock") end)
+		addButton(page, "Reroll Race", function() invoke("BlackbeardReward", "Reroll", "2") end)
+		addButton(page, "Reset Stats", function()
+			invoke("BlackbeardReward", "Refund", "1")
+			invoke("BlackbeardReward", "Refund", "2")
+		end)
+		addButton(page, "Buy Race Cyborg", function() invoke("CyborgTrainer", "Buy") end)
+		addButton(page, "Buy Race Ghoul", function()
+			invoke("Ectoplasm", "BuyCheck", 4)
+			invoke("Ectoplasm", "Change", 4)
+		end)
+
+		-- ===== Fighting Shop =====
+		addLabel("拳法商店")
+
+		-- the nearest teacher NPC with this name (workspace.NPCs / ReplicatedStorage.NPCs, like the original DetectNpc)
+		local function findNpc(name)
+			local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+			if not root then return nil end
+			local best, bestDist
+			for _, folder in ipairs({ workspace:FindFirstChild("NPCs"), ReplicatedStorage:FindFirstChild("NPCs") }) do
+				if folder then
+					for _, npc in ipairs(folder:GetChildren()) do
+						local hrp = npc.Name == name and npc:FindFirstChild("HumanoidRootPart")
+						if hrp and npc:GetAttribute("NPCLoaded") ~= false and npc:GetAttribute("NPCReady") ~= false then
+							local d = (root.Position - hrp.Position).Magnitude
+							if not bestDist or d < bestDist then best, bestDist = npc, d end
+						end
+					end
+				end
+			end
+			if best then return best end
+			-- not loaded yet: ask the game's NPCManager for it
+			local okM, mgr = pcall(function() return require(ReplicatedStorage:WaitForChild("NPCManager", 2)) end)
+			if okM and mgr then
+				local okN, npc = pcall(function() return mgr.getNPCsByName(name)[1]._modelState._instance end)
+				if okN then return npc end
+			end
+			return nil
+		end
+
+		local FIGHTING = {
+			{ title = "Black Leg",       npc = "Dark Step Teacher",     buy = function() invoke("BuyBlackLeg") end },
+			{ title = "Fishman Karate",  npc = "Water Kung-fu Teacher", buy = function() invoke("BuyFishmanKarate") end },
+			{ title = "Electro",         npc = "Mad Scientist",         buy = function() invoke("BuyElectro") end },
+			{ title = "Dragon Breath",   npc = "Sabi",                  buy = function()
+				invoke("BlackbeardReward", "DragonClaw", "1")
+				invoke("BlackbeardReward", "DragonClaw", "2")
+			end },
+			{ title = "SuperHuman",      npc = "Martial Arts Master",   buy = function() invoke("BuySuperhuman") end },
+			{ title = "Death Step",      npc = "Phoeyu, the Reformed",  buy = function() invoke("BuyDeathStep") end },
+			{ title = "Sharkman Karate", npc = "Sharkman Teacher",      buy = function() invoke("BuySharkmanKarate") end },
+			{ title = "Electric Claw",   npc = "Previous Hero",         buy = function() invoke("BuyElectricClaw") end },
+			{ title = "Dragon Talon",    npc = "Uzoth",                 buy = function() invoke("BuyDragonTalon") end },
+			{ title = "God Human",       npc = "Ancient Monk",          buy = function() invoke("BuyGodhuman") end },
+			{ title = "Sanguine Art",    npc = "Shafi",                 buy = function() invoke("BuySanguineArt") end },
+		}
+
+		local setters = {}   -- title -> switch setter
+		local activeTitle = nil
+		local token = 0
+
+		-- turns every fighting switch off (also used by 发育 before it starts)
+		shared.WindowUI_shopStop = function()
+			for _, set in pairs(setters) do set(false) end
+		end
+
+		for _, item in ipairs(FIGHTING) do
+			local _, setState = addToggle(page, item.title, false, function(state)
+				token += 1
+				if not state then
+					if activeTitle == item.title then
+						activeTitle = nil
+						if mover then mover.target = nil end
+					end
+					return
+				end
+				-- the mover follows one job at a time: stop the other fighting switches, 发育, 打Boss and the saber route
+				for title, set in pairs(setters) do
+					if title ~= item.title then set(false) end
+				end
+				if shared.WindowUI_setFarmSwitch then pcall(shared.WindowUI_setFarmSwitch, false) end
+				activeTitle = item.title
+				local myToken = token
+				task.spawn(function()
+					local lastBuy = 0
+					while token == myToken do
+						pcall(function()
+							local npc = findNpc(item.npc)
+							local hrp = npc and npc:FindFirstChild("HumanoidRootPart")
+							local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+							if not hrp or not root or not mover then return end
+							-- next to the teacher: buy (about twice a second)
+							if (root.Position - hrp.Position).Magnitude < 8 and os.clock() - lastBuy > 0.5 then
+								lastBuy = os.clock()
+								item.buy()
+							end
+							-- fly (or keep holding) 4 studs above and 4 studs behind the NPC
+							local goal = (hrp.CFrame * CFrame.new(0, 4, 4)).Position
+							if not mover.target or (mover.target - goal).Magnitude > 1 then
+								mover.target = goal
+								mover.arrived = false
+							end
+						end)
+						task.wait(0.1)
+					end
+				end)
+			end)
+			setters[item.title] = setState
+		end
+
+		-- ===== Abilities Shop =====
+		addLabel("技能商店")
+		addButton(page, "Skyjump [ $10,000 Beli ]", function() invoke("BuyHaki", "Geppo") end)
+		addButton(page, "Buso Haki [ $25,000 Beli ]", function() invoke("BuyHaki", "Buso") end)
+		addButton(page, "Observation haki [ $750,000 Beli ]", function() invoke("KenTalk", "Buy") end)
+		addButton(page, "Soru [ $100,000 Beli ]", function() invoke("BuyHaki", "Soru") end)
+	end)()
+end
+
 -- ===== 水果 page: 抽果 / 捡水果 (from findfruit) and 透视水果 (on the 透视 page); only in the 发育 games =====
 if isFarmGame then
 	local fruitPage = shared.WindowUI_fruitPage
@@ -6085,6 +6302,7 @@ if isFarmGame then
 								local key = tool:GetAttribute("OriginalName") or tool.Name
 								if not storeBlackList[key] then
 									local home = tool.Parent
+									local fd = identifyFruit(tool) -- read name / rarity BEFORE storing (the tool disappears afterwards)
 									pcall(function()
 										ReplicatedStorage.Remotes.CommF_:InvokeServer("StoreFruit", key, tool)
 									end)
@@ -6094,6 +6312,12 @@ if isFarmGame then
 										if storeFails[key] >= 3 then storeBlackList[key] = true end
 									else
 										storeFails[key] = nil
+										-- stored: tell the webhook page (it only sends Legendary / Mythical, and only when its switch is on)
+										if shared.WindowUI_fruitStored then
+											local fname = (fd and fd.Name) or key
+											local frar = fd and fd.Rarity or "Unknown"
+											task.spawn(function() pcall(shared.WindowUI_fruitStored, fname, frar) end)
+										end
 									end
 								end
 							end
@@ -6701,8 +6925,8 @@ if isFarmGame then
 				allowed.users = { id }
 				return "<@" .. id .. ">", allowed
 			end
-			-- a plain user name: Discord can not ping from a name (only from the number ID), so it is shown as text only
-			return "@" .. raw, allowed
+			-- anything else (a user name) is not supported: Discord can only ping with the number ID or everyone, so no @ is sent
+			return nil, allowed
 		end
 
 		H.getMention = buildMention -- the @ box + 开启@ switch
@@ -6769,7 +6993,49 @@ if isFarmGame then
 			end)
 		end)
 
-		-- 4) (very bottom) the @ box: your ID / user name / everyone, then the 开启@ switch under it
+		-- 3b) 水果保存推送: when a fruit is stored by 保存水果, send it to the webhook (only Legendary / Mythical)
+		local fruitPushOn = false
+		local PUSH_RARITY = { Legendary = true, Mythical = true }
+		local function postFruit(fruitName, rarity)
+			local url = string.gsub(urlBox.Text, "%s+", "")
+			if string.match(url, "^https?://%S+$") == nil then return end
+			local httpRequest = request or http_request or (syn and syn.request) or (http and http.request)
+			if not httpRequest then return end
+			local lv = getLevel()
+			local embed = H.embed("FRUIT STORED", "Fruit Saved: " .. tostring(fruitName),
+				"Username : ||" .. player.Name .. "||\nLevel : " .. (lv and tostring(lv) or "?"),
+				{ { name = "Rarity", value = "```" .. tostring(rarity) .. "```", inline = true },
+				  { name = "Fruit", value = "```" .. tostring(fruitName) .. "```", inline = true } },
+				"Fruit Storage")
+			local ok, res = pcall(httpRequest, {
+				Url = url,
+				Method = "POST",
+				Headers = { ["Content-Type"] = "application/json" },
+				Body = HttpService:JSONEncode(H.body(embed)),
+			})
+			local code = ok and type(res) == "table" and (res.StatusCode or res.Status)
+			if not (ok and (code == nil or (code >= 200 and code < 300))) then
+				warn("[WindowUI] fruit webhook failed: " .. tostring(ok and code or res))
+			end
+		end
+		-- called by 保存水果 right after a fruit was stored
+		shared.WindowUI_fruitStored = function(fruitName, rarity)
+			if fruitPushOn and PUSH_RARITY[rarity] then postFruit(fruitName, rarity) end
+		end
+		addToggle(wp, "水果保存推送(传说/神话)", false, function(state)
+			fruitPushOn = state
+			if state then
+				if string.match(urlBox.Text, "^https?://%S+$") == nil then
+					showToast("先在上面填写 webhook 链接")
+				else
+					showToast("已开启: 保存 Legendary / Mythical 水果时发到 webhook")
+				end
+			else
+				showToast("已关闭水果保存推送")
+			end
+		end)
+
+		-- 4) (very bottom) the @ box: your DC ID / everyone, then the 开启@ switch under it
 		mentionBox = Instance.new("TextBox")
 		mentionBox.Name = "WebhookMentionBox"
 		mentionBox.Size = UDim2.new(1, 0, 0, 36)
@@ -6777,7 +7043,7 @@ if isFarmGame then
 		mentionBox.Font = Enum.Font.GothamMedium
 		mentionBox.TextSize = 15
 		mentionBox.TextColor3 = Color3.fromRGB(255, 255, 255)
-		mentionBox.PlaceholderText = "输入你的ID / 用户名 / everyone"
+		mentionBox.PlaceholderText = "输入你的 DC ID / everyone"
 		mentionBox.PlaceholderColor3 = Color3.fromRGB(170, 170, 185)
 		mentionBox.Text = ""
 		mentionBox.ClearTextOnFocus = false
@@ -6805,9 +7071,9 @@ if isFarmGame then
 			if state then
 				local raw = string.gsub(mentionBox.Text, "%s+", "")
 				if raw == "" then
-					showToast("先在上面填写 ID / 用户名 / everyone")
+					showToast("先在上面填写 DC ID / everyone")
 				elseif not (string.match(raw, "^@?everyone$") or string.match(raw, "^@?here$") or string.match(raw, "^<?@?!?%d+>?$")) then
-					showToast("用户名只会显示文字，要真的@到人请填数字ID")
+					showToast("只支持 DC 数字ID 或 everyone，用户名没用")
 				else
 					showToast("已开启@")
 				end
