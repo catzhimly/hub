@@ -4287,7 +4287,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			minLevel = 525,
 			questPos = Vector3.new(-7030.36, 5591.98, 1351.84),
 			questName = "SkyExp2Quest",
-			questIndex = 2,
+			questIndex = 1,
 			keyword = "royal squad",
 			mobName = "Royal Squad",
 			points = { -- height of each point + 15.74
@@ -4301,7 +4301,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			minLevel = 550,
 			questPos = Vector3.new(-7134.89, 5540.65, 1046.58),
 			questName = "SkyExp2Quest",
-			questIndex = 3,
+			questIndex = 2,
 			keyword = "royal soldier",
 			mobName = "Royal Soldier",
 			points = { -- height of each point + 15.74
