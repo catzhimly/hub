@@ -939,8 +939,8 @@ do
 	-- put the saved values back, oldest change first (so the Noclip switch that was touched last wins)
 	function S.restore(toast)
 		task.spawn(function()
+			-- no fixed 1.5 s wait any more: only wait when the character is really not there yet
 			if not player.Character then player.CharacterAdded:Wait() end
-			task.wait(1.5)
 			local list = {}
 			for _, r in ipairs(S.rows) do
 				local e = S.data[r.key]
@@ -951,10 +951,25 @@ do
 				if type(e) == "table" and e.v ~= nil then list[#list + 1] = { t = e.t or 0, v = e.v, apply = tg.apply, key = tg.key } end
 			end
 			table.sort(list, function(a, b) return a.t < b.t end)
+
+			-- normal settings: applied all at once, no waiting between them (oldest change first, so the last touched one wins)
+			-- job switches (saber / 发育 / Boss) are applied last, after a short moment, so everything else is already set
+			local jobs = {}
 			for _, item in ipairs(list) do
-				local ok, err = pcall(item.apply, item.v)
-				if not ok then warn("[WindowUI] restore error (" .. item.key .. "): " .. tostring(err)) end
-				task.wait(0.05)
+				if S.jobKeys[item.key] then
+					jobs[#jobs + 1] = item
+				else
+					local ok, err = pcall(item.apply, item.v)
+					if not ok then warn("[WindowUI] restore error (" .. item.key .. "): " .. tostring(err)) end
+				end
+			end
+			if #jobs > 0 then
+				task.wait(0.3)
+				for _, item in ipairs(jobs) do
+					local ok, err = pcall(item.apply, item.v)
+					if not ok then warn("[WindowUI] restore error (" .. item.key .. "): " .. tostring(err)) end
+					task.wait()
+				end
 			end
 			if #list > 0 and toast then toast("已读取保存的设置 (" .. #list .. ")") end
 		end)
@@ -4208,6 +4223,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			keyword = "fishman warrior",
 			mobName = "Fishman Warrior",
 			preSteps = { -- go here first (only when you are far from the quest NPC)
+				{ pos = Vector3.new(4050.31104, -1.68800354, -1814.12402), wait = 2, unlessInCity = true }, -- level 375-449: NOT in Underwater City -> come here first, wait 2 s; already in Underwater City -> skip and farm
 				{ pos = Vector3.new(61403.95, 25.01, 1632.32) },
 			},
 			points = { -- height of each point + 15.74
@@ -4223,6 +4239,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			keyword = "fishman commando",
 			mobName = "Fishman Commando",
 			preSteps = { -- go here first (only when you are far from the quest NPC)
+				{ pos = Vector3.new(4050.31104, -1.68800354, -1814.12402), wait = 2, unlessInCity = true }, -- level 375-449: NOT in Underwater City -> come here first, wait 2 s; already in Underwater City -> skip and farm
 				{ pos = Vector3.new(61403.95, 25.01, 1632.32) },
 			},
 			points = { -- height of each point + 15.74
@@ -4527,10 +4544,14 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 	end
 
 	local function startQuestRemote(stage)
-		local commF = getCommF()
-		if not commF then return false end
+		-- same as: game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer(unpack(args))
+		local args = {
+			[1] = "StartQuest",
+			[2] = stage.questName,  -- quest name (differs per island), e.g. "BanditQuest1"
+			[3] = stage.questIndex, -- quest number (1 or 2, bosses usually 3)
+		}
 		return pcall(function()
-			return commF:InvokeServer("StartQuest", stage.questName, stage.questIndex)
+			return game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer(unpack(args))
 		end)
 	end
 
@@ -5236,15 +5257,26 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			end
 		end
 
-		-- go to the quest NPC; stages with preSteps (375, 400, 475) visit those places first,
-		-- but only when you are far from the quest NPC (not after every quest)
+		-- the quest is now taken straight through the remote (startQuestRemote), so there is NO flying to the quest NPC any more.
+		-- This function only travels to the farm area: stages with preSteps (375, 400, 450, 475) visit those places,
+		-- but only when you are far from the area (not after every quest)
 		local PRE_STEP_FAR = 1500
 		local function goToQuest(st)
 			if st.preSteps then
 				local c = player.Character
 				local root = c and c:FindFirstChild("HumanoidRootPart")
-				if root and (root.Position - st.questPos).Magnitude > PRE_STEP_FAR then
-					for _, step in ipairs(st.preSteps) do
+				-- measured once, before moving: the normal pre steps only run when far, steps with always = true run every time
+				local far = root ~= nil and (root.Position - st.questPos).Magnitude > PRE_STEP_FAR
+				-- Underwater City check: inside the city area (x 58000-64000, z 0-3500) or close to the Fishman quest NPC
+				local rp = root and root.Position
+				local inCity = rp ~= nil and (
+					(rp.X > 58000 and rp.X < 64000 and rp.Z > 0 and rp.Z < 3500)
+					or (st.questPos and (rp - st.questPos).Magnitude < 2500)
+				)
+				for _, step in ipairs(st.preSteps) do
+					if step.unlessInCity and inCity then
+						-- already in Underwater City: skip the portal step and go straight to the quest / farm
+					elseif step.always or step.unlessInCity or far then
 						if not alive() then return end
 						moveTo(step.pos)
 						if step.wait then
@@ -5259,8 +5291,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 					end
 				end
 			end
-			-- fly STAGE2_EXTRA_HEIGHT above the quest NPC spot (same height as the farm points), not at ground level
-			moveTo(st.questPos + Vector3.new(0, STAGE2_EXTRA_HEIGHT, 0))
+			-- (no moveTo to the quest NPC: the remote takes the quest from anywhere; the farm points are flown to afterwards)
 		end
 
 		-- keep the melee in your hand
@@ -5272,8 +5303,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		end)
 
 		task.spawn(function()
-			showToast("发育: 前往任务 NPC (等级 " .. tostring(getLevel() or "?") .. ")")
-			goToQuest(stage) -- start: go to the quest NPC
+			showToast("发育: 直接接任务 (等级 " .. tostring(getLevel() or "?") .. ")")
 
 			local questTaken = false
 			local pointIdx = 1 -- the point to fly to next (keeps going round after every quest)
@@ -5287,10 +5317,9 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 				end
 
 				if not questTaken then
-					-- quest finished (or not taken yet): 自动攻击 off, go straight to the quest NPC
+					-- quest finished (or not taken yet): 自动攻击 off, take the new quest right here through the remote (no NPC trip)
 					if setAutoAttack then setAutoAttack(false) end
-					if setBringNpc then setBringNpc(false) end -- no bring while flying to / taking the quest
-					goToQuest(stage)
+					if setBringNpc then setBringNpc(false) end -- no bring while taking the quest / travelling to the area
 					for attempt = 1, 5 do
 						if not alive() then return end
 						-- an old quest of another stage is still on: drop it first
@@ -5313,6 +5342,8 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 						if questTaken then break end
 					end
 					if questTaken then
+						goToQuest(stage) -- quest is on: only travel to the farm area if needed (portal / Underwater City etc.)
+						if not alive() then return end
 						if setAutoAttack then setAutoAttack(true) end -- quest taken: attack again
 						showToast("发育: 任务已接，开始移动")
 					elseif alive() then
@@ -6288,6 +6319,42 @@ if isFarmGame then
 	refreshRarityBtn()
 end
 
+-- ===== look of the webhook page messages (the 发育 webhook tab): light-blue embed, name "小猫hub", cat picture, optional @ =====
+do
+	local H = {}
+	H.NAME = "小猫hub"
+	H.AVATAR = "https://cdn.discordapp.com/attachments/1510317744934096921/1577384471068541039/IMG_0365.png?ex=6b105d44&is=6b0f0bc4&hm=d14b2e1218bb0af229df895672415605bd46564afb3f0ee13f06a29d8f05b49f&"
+	H.COLOR = 11065599 -- light blue (A8D8FF)
+	-- the webhook page of the farm game replaces this: returns (text for "content", allowed_mentions)
+	function H.getMention() return nil, { parse = {} } end
+	-- one embed: author line, title, text, optional fields, footer + time
+	function H.embed(authorText, title, description, fields, footerText)
+		local e = {
+			author = { name = "小猫HUB • " .. authorText },
+			title = title,
+			description = description,
+			color = H.COLOR,
+			footer = { text = "小猫HUB • " .. footerText },
+			timestamp = os.date("!%Y-%m-%dT%H:%M:%S.000Z"),
+		}
+		if H.AVATAR ~= "" then
+			e.author.icon_url = H.AVATAR
+			e.footer.icon_url = H.AVATAR
+		end
+		if fields then e.fields = fields end
+		return e
+	end
+	-- the table to JSON-encode and POST
+	function H.body(embed)
+		local mentionText, allowed = H.getMention()
+		local b = { username = H.NAME, embeds = { embed }, allowed_mentions = allowed }
+		if mentionText then b.content = mentionText end -- pings only work in "content"
+		if H.AVATAR ~= "" then b.avatar_url = H.AVATAR end
+		return b
+	end
+	shared.WindowUI_hook = H
+end
+
 -- ===== webhook page (only for specific account names) =====
 -- Compared with Player.Name (the username, not the display name), lowercase, spaces removed.
 local WEBHOOK_ALLOWED = {
@@ -6611,11 +6678,42 @@ if isFarmGame then
 			return table.concat(parts, ", ")
 		end
 
-		local function buildMessage()
+		local H = shared.WindowUI_hook -- shared look (name, picture, light-blue embed)
+
+		local mentionBox   -- the "id / name / everyone" box (made at the bottom of the page)
+		local mentionOn = false
+
+		-- returns: text put above the embed, and the allowed_mentions table
+		local function buildMention()
+			local allowed = { parse = {} } -- nobody gets pinged unless we say so
+			if not mentionOn or not mentionBox then return nil, allowed end
+			local raw = string.gsub(mentionBox.Text, "^%s+", "")
+			raw = string.gsub(raw, "%s+$", "")
+			raw = string.gsub(raw, "^@", "")
+			if raw == "" then return nil, allowed end
+			local lower = string.lower(raw)
+			if lower == "everyone" or lower == "here" then
+				allowed.parse = { "everyone" }
+				return "@" .. lower, allowed
+			end
+			local id = string.match(raw, "^<@!?(%d+)>$") or string.match(raw, "^(%d+)$")
+			if id then
+				allowed.users = { id }
+				return "<@" .. id .. ">", allowed
+			end
+			-- a plain user name: Discord can not ping from a name (only from the number ID), so it is shown as text only
+			return "@" .. raw, allowed
+		end
+
+		H.getMention = buildMention -- the @ box + 开启@ switch
+
+		local function buildEmbed()
 			local lv = getLevel()
-			return "||" .. player.Name .. "||\n"
-				.. "等级: " .. (lv and tostring(lv) or "?") .. "\n"
-				.. "背包水果: " .. getFruitText()
+			local fruitText = getFruitText()
+			return H.embed("PLAYER PROFILE", "Account Overview",
+				"Username : ||" .. player.Name .. "||\nLevel : " .. (lv and tostring(lv) or "?"),
+				{ { name = "Inventory Fruit", value = "```" .. fruitText .. "```", inline = false } },
+				"Player Stats")
 		end
 
 		local function sendNow(toastOk)
@@ -6625,17 +6723,12 @@ if isFarmGame then
 				showToast("你的执行器不支持 request，没法发送")
 				return false
 			end
-			local text = buildMessage()
-			if #text > 2000 then text = string.sub(text, 1, 2000) end -- Discord limit
+			local payload = H.body(buildEmbed())
 			local ok, res = pcall(httpRequest, {
 				Url = url,
 				Method = "POST",
 				Headers = { ["Content-Type"] = "application/json" },
-				Body = HttpService:JSONEncode({
-					username = player.Name,
-					content = text,
-					allowed_mentions = { parse = {} }, -- nobody gets pinged
-				}),
+				Body = HttpService:JSONEncode(payload),
 			})
 			local code = ok and type(res) == "table" and (res.StatusCode or res.Status)
 			if ok and (code == nil or (code >= 200 and code < 300)) then
@@ -6674,6 +6767,53 @@ if isFarmGame then
 					elapsed += 1
 				end
 			end)
+		end)
+
+		-- 4) (very bottom) the @ box: your ID / user name / everyone, then the 开启@ switch under it
+		mentionBox = Instance.new("TextBox")
+		mentionBox.Name = "WebhookMentionBox"
+		mentionBox.Size = UDim2.new(1, 0, 0, 36)
+		mentionBox.BackgroundColor3 = Color3.fromRGB(70, 70, 86)
+		mentionBox.Font = Enum.Font.GothamMedium
+		mentionBox.TextSize = 15
+		mentionBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+		mentionBox.PlaceholderText = "输入你的ID / 用户名 / everyone"
+		mentionBox.PlaceholderColor3 = Color3.fromRGB(170, 170, 185)
+		mentionBox.Text = ""
+		mentionBox.ClearTextOnFocus = false
+		mentionBox.TextXAlignment = Enum.TextXAlignment.Left
+		mentionBox.TextTruncate = Enum.TextTruncate.AtEnd
+		mentionBox.LayoutOrder = #wp:GetChildren()
+		mentionBox.Parent = wp
+		round(mentionBox, 18)
+		local mentionPad = Instance.new("UIPadding")
+		mentionPad.PaddingLeft = UDim.new(0, 14)
+		mentionPad.PaddingRight = UDim.new(0, 14)
+		mentionPad.Parent = mentionBox
+
+		local mentionKey = S.makeKey(wp, "@对象")
+		mentionBox.FocusLost:Connect(function()
+			mentionBox.Text = string.gsub(mentionBox.Text, "^%s+", "")
+			S.set(mentionKey, mentionBox.Text)
+		end)
+		S.rows[#S.rows + 1] = { key = mentionKey, apply = function(v)
+			if type(v) == "string" then mentionBox.Text = v end
+		end }
+
+		addToggle(wp, "开启@", false, function(state)
+			mentionOn = state
+			if state then
+				local raw = string.gsub(mentionBox.Text, "%s+", "")
+				if raw == "" then
+					showToast("先在上面填写 ID / 用户名 / everyone")
+				elseif not (string.match(raw, "^@?everyone$") or string.match(raw, "^@?here$") or string.match(raw, "^<?@?!?%d+>?$")) then
+					showToast("用户名只会显示文字，要真的@到人请填数字ID")
+				else
+					showToast("已开启@")
+				end
+			else
+				showToast("已关闭@")
+			end
 		end)
 	end)()
 end
