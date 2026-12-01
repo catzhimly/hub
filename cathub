@@ -3868,7 +3868,7 @@ do
 		print(string.format("[WindowUI] queue api: %s | auto execute: %s", QueueApiName, tostring(autoExecute)))
 
 		-- findfruit calls QueueReExecute right before its own teleport; here the teleport can also come from the
-		-- game, so it is queued when the script loads, when the switch goes on and when a teleport starts
+		-- game, so it is queued when the switch goes on and when a teleport starts (no queueing at script load)
 		pcall(function()
 			player.OnTeleport:Connect(function(state)
 				if state == Enum.TeleportState.Started or state == Enum.TeleportState.RequestedFromServer then
@@ -3888,21 +3888,6 @@ do
 				showToast("已开启自动执行")
 			else
 				showToast("已关闭自动执行")
-			end
-		end)
-
-		-- end of findfruit: write the flag file and queue once at the start
-		task.spawn(function()
-			task.wait()
-			if autoExecute then
-				if not QueueFunction then
-					showToast("未检测到队列API，跳服后无法自动执行")
-					return
-				end
-				pcall(function() writefile(FLAG_FILE, "true") end)
-				QueueReExecute()
-			else
-				pcall(function() writefile(FLAG_FILE, "false") end)
 			end
 		end)
 	end
