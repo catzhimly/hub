@@ -1093,6 +1093,9 @@ if isFarmGame then
 	addTab("发育设置", mainPage)
 	addTab("发育", farmPage)
 	addTab("前置任务", prePage)
+	-- 水果 page (right above 玩家) only exists in the same games as 发育 (kept in shared: the main chunk is near the 200 locals limit)
+	shared.WindowUI_fruitPage = makePage("水果")
+	addTab("水果", shared.WindowUI_fruitPage)
 end
 addTab("玩家", playerPage)
 addTab("透视", espPage)
@@ -1627,7 +1630,17 @@ if isFarmGame then -- only in the farm game ids (same as 发育)
 	optLayout.Parent = optionsFrame
 
 	local optionButtons = {}
-	local function refreshDropdown()
+	local refreshDropdown
+	local CHOSEN_KEY = "点数/加点选择"
+	local function saveChosen()
+		local list = {}
+		for _, st in ipairs(STATS) do
+			if chosen[st[2]] then list[#list + 1] = st[2] end
+		end
+		local sv = shared.WindowUI_save
+		if sv then sv.set(CHOSEN_KEY, list) end
+	end
+	function refreshDropdown()
 		local names = {}
 		for _, st in ipairs(STATS) do
 			local picked = chosen[st[2]] == true
@@ -1656,6 +1669,7 @@ if isFarmGame then -- only in the farm game ids (same as 发育)
 		onClick(ob, function()
 			chosen[st[2]] = (not chosen[st[2]]) or nil
 			refreshDropdown()
+			saveChosen() -- remember the picked stats (拳法 / 血 / 刀 / ...)
 		end)
 	end
 
@@ -1664,6 +1678,20 @@ if isFarmGame then -- only in the farm game ids (same as 发育)
 		refreshDropdown()
 	end)
 	refreshDropdown()
+
+	-- put the saved picks back when the script starts (same restore as the switches)
+	do
+		local sv = shared.WindowUI_save
+		if sv then
+			sv.rows[#sv.rows + 1] = { key = CHOSEN_KEY, apply = function(v)
+				chosen = {}
+				if type(v) == "table" then
+					for _, statName in ipairs(v) do chosen[statName] = true end
+				end
+				refreshDropdown()
+			end }
+		end
+	end
 
 	-- ----- the button under it: 加点数 on = add the chosen points automatically, off = add nothing -----
 	local function getPoints()
@@ -3340,8 +3368,9 @@ do
 	local LocalPlayer = player
 
 	local M1_RANGE = 500
-	local FASTATTACK_MOBS = true       -- hits the monsters in workspace.Enemies
-	local FASTATTACK_PLAYERS = false   -- (the original also has players; off here)
+	local FASTATTACK_MOBS = false      -- hits the monsters in workspace.Enemies (the 自动攻击 switch)
+	local FASTATTACK_PLAYERS = false   -- hits the players in workspace.Characters (the 攻击玩家 switch)
+	local attackLoopRunning = false
 	local USE_ENCRYPTED_CHANNEL = true -- same as the original's default "模式2"
 
 	local RegisterAttack, RegisterHit, RemoteSeed
@@ -3437,37 +3466,56 @@ do
 		end
 	end
 
-	setAutoAttack = select(2, addToggle(mainPage, "自动攻击", false, function(state)
-		autoAttackToken += 1
-		if not state then return end
-		local myToken = autoAttackToken
-
+	-- one attack loop for both switches (same as the FastAttack loop in rjr_pvp: it runs while mobs OR players are on)
+	local function ensureAttackLoop()
+		if attackLoopRunning then return end
+		attackLoopRunning = true
 		task.spawn(function()
 			if not setupRemotes() then
+				attackLoopRunning = false
 				showToast("自动攻击: 找不到攻击用的 Remote，这个游戏不支持")
 				return
 			end
-			while myToken == autoAttackToken do
+			while FASTATTACK_MOBS or FASTATTACK_PLAYERS do
 				local startTime = tick()
 				pcall(PerformAttack, USE_ENCRYPTED_CHANNEL)
 				local elapsed = tick() - startTime
 				task.wait(math.max(0.05 - elapsed, 0.001))
 			end
+			attackLoopRunning = false
 		end)
+	end
+
+	setAutoAttack = select(2, addToggle(mainPage, "自动攻击", false, function(state)
+		FASTATTACK_MOBS = state
+		if state then ensureAttackLoop() end
 	end))
+
+	-- 攻击玩家: also hits the players (workspace.Characters), right under 自动攻击
+	addToggle(mainPage, "攻击玩家", false, function(state)
+		FASTATTACK_PLAYERS = state
+		if state then ensureAttackLoop() end
+	end)
 end
 
 -- ===== bring npc (BringMobs logic from script_lua, plus a status report) =====
 do
 	local BRING_RANGE = 300
 	local BRING_FEET_OFFSET = 17
-	local BRING_OWNER_CHECK_DIST = 300
+	local BRING_SIM_RADIUS = 250 -- SimulationRadius / MaxSimulationRadius
 	local bringCount = 2 -- how many mobs (the nearest ones) are brought; set with the "bring数量" row
 
 	local bringMobsEnabled = false
+	shared.WindowUI_bringState = function() return bringMobsEnabled end -- so 躲避技能 can restore bring npc afterwards
+	-- npc that bring npc never brings: Ice Admiral, Tyrant of the Skies and every Snowman
+	local function IsNoBringMob(enemy)
+		local name = enemy.Name
+		return name == "Ice Admiral" or name == "Tyrant of the Skies" or name:find("Snowman", 1, true) ~= nil
+	end
 	local bringMobsConnection = nil
 	local bringMobsCache = {}
 	local bringStats = { enemies = 0, inRange = 0, moved = 0, blocked = 0, hasEnemiesFolder = false }
+	local simAt = 0
 	local _RunService = RunService
 	local _Workspace = workspace
 	local LocalPlayer = player
@@ -3483,40 +3531,61 @@ do
 			bringMobsCache[enemy] = nil
 			return nil
 		end
-		c = { hum = hum, root = root, collideCleared = false }
+		c = { hum = hum, root = root, bodyPos = nil, changed = nil, held = false }
 		bringMobsCache[enemy] = c
 		return c
 	end
 
-	local function BringMobsIsOwner(root)
-		local characters = _Workspace:FindFirstChild("Characters")
-		if not characters then return true end
-		for _, other in ipairs(characters:GetChildren()) do
-			if other.Name ~= LocalPlayer.Name then
-				local otherRoot = other:FindFirstChild("HumanoidRootPart")
-				if otherRoot and (otherRoot.Position - root.Position).Magnitude <= BRING_OWNER_CHECK_DIST then
-					return false
-				end
+	-- hold a mob: BodyPosition on its root, collision off (only the parts that were colliding are remembered)
+	local function BringMobsHold(enemy, c, feet)
+		if not c.held then
+			c.held = true
+			c.changed = {}
+			local bp = c.root:FindFirstChild("BringBodyPos")
+			if not bp then
+				bp = Instance.new("BodyPosition")
+				bp.Name = "BringBodyPos"
+				bp.MaxForce = Vector3.new(1000000, 1000000, 1000000)
+				bp.P = 8000
+				bp.D = 600
+				bp.Position = c.root.Position
+				bp.Parent = c.root
 			end
+			c.bodyPos = bp
 		end
-		return true
-	end
-
-	local function BringMobsClearCollide(enemy, c)
-		if c.collideCleared then return end
 		for _, part in ipairs(enemy:GetDescendants()) do
 			if part:IsA("BasePart") and part.CanCollide then
 				part.CanCollide = false
+				c.changed[#c.changed + 1] = part
 			end
 		end
-		c.collideCleared = true
-	end
-
-	local function BringMobsFreeze(c)
 		pcall(function() c.hum.WalkSpeed = 0 end)
 		pcall(function() c.hum.JumpPower = 0 end)
 		pcall(function() c.hum.JumpHeight = 0 end)
 		pcall(function() c.hum.UseJumpPower = true end)
+		c.root.AssemblyLinearVelocity = Vector3.zero
+		c.root.AssemblyAngularVelocity = Vector3.zero
+		if c.bodyPos then c.bodyPos.Position = feet end
+	end
+
+	-- let a mob go: remove the BodyPosition and put the collision back
+	local function BringMobsRelease(c)
+		if not c.held then return end
+		c.held = false
+		pcall(function()
+			if c.bodyPos and c.bodyPos.Parent then c.bodyPos:Destroy() end
+		end)
+		c.bodyPos = nil
+		for _, part in ipairs(c.changed or {}) do
+			pcall(function() part.CanCollide = true end)
+		end
+		c.changed = nil
+	end
+
+	local function ReleaseAllBringMobs()
+		for _, c in pairs(bringMobsCache) do
+			BringMobsRelease(c)
+		end
 	end
 
 	local function StartBringMobs()
@@ -3535,9 +3604,12 @@ do
 				local hum = char:FindFirstChild("Humanoid")
 				if not hum or hum.Health <= 0 then return end
 
-				if sethiddenproperty then
-					-- own pcall: if this executor rejects it, the mobs are still moved
-					pcall(sethiddenproperty, LocalPlayer, "SimulationRadius", math.huge)
+				local now = os.clock()
+				if sethiddenproperty and now - simAt > 3 then
+					simAt = now
+					-- own pcalls: if this executor rejects one, the mobs are still moved
+					pcall(sethiddenproperty, LocalPlayer, "SimulationRadius", BRING_SIM_RADIUS)
+					pcall(sethiddenproperty, LocalPlayer, "MaxSimulationRadius", BRING_SIM_RADIUS)
 				end
 
 				local feet = hrp.Position - Vector3.new(0, BRING_FEET_OFFSET, 0)
@@ -3547,11 +3619,13 @@ do
 
 				local enemyList = enemies:GetChildren()
 				bringStats.enemies = #enemyList
+				-- 发育 sets shared.WindowUI_bringOnly(enemy) so that only the npc of its quest are brought (nil = no filter)
+				local onlyFn = shared.WindowUI_bringOnly
 				-- collect the mobs in range, bring only the nearest `bringCount` of them
 				local candidates = {}
 				for i = 1, #enemyList do
 					local enemy = enemyList[i]
-					if enemy:IsA("Model") then
+					if enemy:IsA("Model") and not IsNoBringMob(enemy) and (not onlyFn or onlyFn(enemy)) then
 						local c = GetBringMobsParts(enemy)
 						if c and c.hum.Health > 0 then
 							local distance = (c.root.Position - feet).Magnitude
@@ -3563,14 +3637,22 @@ do
 				end
 				table.sort(candidates, function(x, y) return x.distance < y.distance end)
 				local inRangeNow = math.min(#candidates, bringCount)
+				local picked = {}
 				for i = 1, inRangeNow do
 					local cand = candidates[i]
-					BringMobsClearCollide(cand.enemy, cand.c)
-					BringMobsFreeze(cand.c)
-					if cand.distance > 0.5 then
+					picked[cand.c] = true
+					BringMobsHold(cand.enemy, cand.c, feet)
+					if cand.distance > 1 then
 						cand.c.root.CFrame = CFrame.new(feet)
 						bringStats.moved += 1
 					end
+				end
+				-- mobs that are not in the nearest `bringCount` any more (dead, out of range, count lowered): let them go
+				for enemy, c in pairs(bringMobsCache) do
+					if c.held and not picked[c] then
+						BringMobsRelease(c)
+					end
+					if not enemy.Parent then bringMobsCache[enemy] = nil end
 				end
 				bringStats.inRange = inRangeNow
 			end)
@@ -3584,6 +3666,7 @@ do
 			bringMobsConnection:Disconnect()
 			bringMobsConnection = nil
 		end
+		ReleaseAllBringMobs() -- remove every BodyPosition, collision back on
 		bringMobsCache = {}
 	end
 
@@ -3608,6 +3691,191 @@ do
 		if setNoclipSwitch then setNoclipSwitch(state) end
 	end))
 	shared.WindowUI_noclipMirror = setNoclipMirror
+
+	-- ===== 发育设置: 躲避技能 (sits above 水上行走; dodges the skills of bosses AND npc) =====
+	shared.WindowUI_dodge = shared.WindowUI_dodge or { enabled = false }
+	shared.WindowUI_dodge.mode = shared.WindowUI_dodge.mode or 1 -- 1 = 十字, 2 = 转圈圈
+	-- cx, cz in [-1, 1]: the dodge spot is boss X + offset * cx, boss Z + offset * cz (offset 20 => -20 .. 20)
+	local LAP_TIME = 2 -- seconds for one full lap, both 十字 and 转圈圈
+	shared.WindowUI_dodge.unit = function()
+		local t = os.clock()
+		if shared.WindowUI_dodge.mode == 2 then
+			-- 转圈圈: one lap per 2 seconds on the circle (X and Z stay within -1 .. 1 times the offset)
+			local a = t * math.pi * 2 / LAP_TIME
+			return math.cos(a), math.sin(a)
+		end
+		-- 十字: 4 spots per lap, so every LAP_TIME / 4 = 0.5 s the next spot (+,+) -> (-,+) -> (-,-) -> (+,-)
+		local CORNERS = { { 1, 1 }, { -1, 1 }, { -1, -1 }, { 1, -1 } }
+		local p = CORNERS[math.floor(t / (LAP_TIME / 4)) % 4 + 1]
+		return p[1], p[2]
+	end
+	addToggle(mainPage, "躲避技能", false, function(state)
+		shared.WindowUI_dodge.enabled = state
+	end)
+	do
+		local MODE_NAMES = { "十字", "转圈圈" }
+		local modeKey = shared.WindowUI_save.makeKey(mainPage, "躲避模式")
+		local modeBtn
+		local function setMode(v, silent)
+			shared.WindowUI_dodge.mode = v
+			if modeBtn then modeBtn.Text = "躲避模式:  " .. MODE_NAMES[v] end
+			if not silent then shared.WindowUI_save.set(modeKey, v) end
+		end
+		modeBtn = addButton(mainPage, "躲避模式:  " .. MODE_NAMES[shared.WindowUI_dodge.mode], function()
+			setMode(shared.WindowUI_dodge.mode % #MODE_NAMES + 1)
+		end)
+		local S = shared.WindowUI_save
+		S.rows[#S.rows + 1] = { key = modeKey, apply = function(v)
+			if v == 1 or v == 2 then setMode(v, true) end
+		end }
+	end
+
+	-- ===== 发育设置: 自动选阵营 (关 / 海盗 / 海军): picks the team for you while none is chosen yet =====
+	do
+		local TEAM_LABELS = { "关", "海盗", "海军" }
+		local TEAM_NAMES = { false, "Pirates", "Marines" }
+		shared.WindowUI_team = shared.WindowUI_team or 1
+		local teamKey = shared.WindowUI_save.makeKey(mainPage, "自动选阵营")
+		local teamBtn
+		local function setTeamMode(v, silent)
+			shared.WindowUI_team = v
+			if teamBtn then teamBtn.Text = "自动选阵营:  " .. TEAM_LABELS[v] end
+			if not silent then shared.WindowUI_save.set(teamKey, v) end
+		end
+		teamBtn = addButton(mainPage, "自动选阵营:  " .. TEAM_LABELS[shared.WindowUI_team], function()
+			setTeamMode(shared.WindowUI_team % #TEAM_LABELS + 1)
+		end)
+		local S = shared.WindowUI_save
+		S.rows[#S.rows + 1] = { key = teamKey, apply = function(v)
+			if v == 1 or v == 2 or v == 3 then setTeamMode(v, true) end
+		end }
+		task.spawn(function()
+			local tries = 0
+			while true do
+				task.wait(1.5)
+				local want = TEAM_NAMES[shared.WindowUI_team]
+				if want then
+					pcall(function()
+						local t = player.Team
+						if t and (t.Name == "Pirates" or t.Name == "Marines") then
+							tries = 0
+							return -- a team is already chosen: leave it
+						end
+						local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+						local commF = remotes and remotes:FindFirstChild("CommF_")
+						if not commF then return end
+						tries += 1
+						commF:InvokeServer(tries % 2 == 1 and "SetTeam2" or "SetTeam", want)
+					end)
+				else
+					tries = 0
+				end
+			end
+		end)
+	end
+
+	-- ===== 发育设置: 自动重新注入 (same principle as findfruit) =====
+	-- The script is queued with queue_on_teleport before a teleport (换服务器 / 重进服务器). The queued code waits for
+	-- the game, downloads the script from SCRIPT_URL (3 tries, 2 s apart), runs it with loadstring + pcall and shows a
+	-- notification when something fails. Put the link of your own copy of this script in SCRIPT_URL, or set
+	-- getgenv().WindowUI_URL = "link" before you run the script. If there is no link, the queued code reads the
+	-- script from your executor's workspace folder (WindowUI3.txt / WindowUI3.lua) instead.
+	do
+		local SCRIPT_URL = "https://raw.githubusercontent.com/catzhimly/hub/refs/heads/main/cathub" -- the link (raw text) of this script
+		local FLAG_FILE = "WindowUI_AutoReinject.txt"
+		local FILE_NAMES = { "WindowUI3.txt", "WindowUI3.lua", "WindowUI.txt", "WindowUI.lua" }
+		local reinjectOn = false
+		local queuedSource = nil
+		local function getQueueFn()
+			if type(queue_on_teleport) == "function" then return queue_on_teleport end
+			if type(queueonteleport) == "function" then return queueonteleport end
+			if type(syn) == "table" and type(syn.queue_on_teleport) == "function" then return syn.queue_on_teleport end
+			return nil
+		end
+		local function buildStub()
+			local url = SCRIPT_URL
+			if url == "" then
+				pcall(function() url = tostring((getgenv and getgenv().WindowUI_URL) or "") end)
+			end
+			local names = {}
+			for _, n in ipairs(FILE_NAMES) do names[#names + 1] = string.format("%q", n) end
+			return table.concat({
+				"task.spawn(function()",
+				"    repeat task.wait() until game:IsLoaded()",
+				"    local on = true",
+				"    pcall(function() if isfile and isfile(" .. string.format("%q", FLAG_FILE) .. ") then on = readfile(" .. string.format("%q", FLAG_FILE) .. ") == 'true' end end)",
+				"    if not on then return end",
+				"    local src, lastErr = nil, nil",
+				"    local url = " .. string.format("%q", url),
+				"    if url ~= '' then",
+				"        for attempt = 1, 3 do",
+				"            local ok, fetched = pcall(function() return game:HttpGet(url) end)",
+				"            if ok and type(fetched) == 'string' and #fetched > 0 then",
+				"                src = fetched",
+				"                break",
+				"            end",
+				"            lastErr = fetched",
+				"            task.wait(2)",
+				"        end",
+				"    end",
+				"    if not src then",
+				"        for _, name in ipairs({ " .. table.concat(names, ", ") .. " }) do",
+				"            if not src and isfile and isfile(name) then",
+				"                local ok, c = pcall(readfile, name)",
+				"                if ok and type(c) == 'string' and #c > 0 then src = c end",
+				"            end",
+				"        end",
+				"    end",
+				"    if src then",
+				"        local fn, loadErr = loadstring(src)",
+				"        if fn then",
+				"            local runOk, runErr = pcall(fn)",
+				"            if not runOk then lastErr = runErr else lastErr = nil end",
+				"        else",
+				"            lastErr = loadErr",
+				"        end",
+				"    else",
+				"        lastErr = lastErr or 'no script link / file'",
+				"    end",
+				"    if lastErr then",
+				"        pcall(function() game:GetService('StarterGui'):SetCore('SendNotification', { Title = 'WindowUI', Text = '自动执行失败: ' .. tostring(lastErr), Duration = 12 }) end)",
+				"    end",
+				"end)",
+			}, "\n")
+		end
+		-- queue again only when the code changed (the same code twice would run the script twice)
+		local function queueReinject()
+			if not reinjectOn then return false end
+			local q = getQueueFn()
+			if not q then return false end
+			local code = buildStub()
+			if queuedSource == code then return true end
+			local ok = pcall(q, code)
+			if ok then queuedSource = code end
+			return ok
+		end
+		-- also right when a teleport starts (the game's own server hop / rejoin)
+		pcall(function()
+			player.OnTeleport:Connect(function(state)
+				if state == Enum.TeleportState.Started or state == Enum.TeleportState.RequestedFromServer then
+					queueReinject()
+				end
+			end)
+		end)
+		addToggle(mainPage, "自动重新注入", false, function(state)
+			pcall(function()
+				if type(writefile) == "function" then writefile(FLAG_FILE, state and "true" or "false") end
+			end)
+			reinjectOn = state
+			if not state then return end -- the queued code reads the flag file and does nothing when it says false
+			if not getQueueFn() then
+				reinjectOn = false
+				showToast("这个执行器没有 queue_on_teleport，不能自动重新注入")
+				error("no queue_on_teleport")
+			end
+			queueReinject()
+		end)
+	end
 
 	-- ===== 发育设置: 水上行走 (sits under 自动攻击 and bring npc; engine is shared.WindowUI_walkWater) =====
 	local setWalkSwitch
@@ -4023,6 +4291,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 
 	local farmToken = 0
 	local mover = { target = nil, arrived = false }
+	shared.WindowUI_mover = mover -- 捡水果 uses it: while a fruit is being picked the mover stands still
 
 	-- the stage for the current level (Data.Level in this game)
 	local function getLevel()
@@ -4051,7 +4320,8 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 	-- noclip goes on by itself while the mover has a target (and off again after, if the mover turned it on)
 	local autoNoclip = false
 	RunService.Heartbeat:Connect(function(dt)
-		local target = mover.target
+		if shared.WindowUI_fruitBusy then return end -- 捡水果 first, then back to 发育
+		local target = mover.dodgeTarget or mover.target -- 躲避技能 overrides the normal target while it dodges
 		if target then
 			shared.WindowUI_flyWater.acquire("mover") -- 水上行走 on before flying
 			if noclipConn == nil and setNoclipSwitch then
@@ -4071,7 +4341,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		local hum = c and c:FindFirstChildOfClass("Humanoid")
 		if not root or not hum or hum.Health <= 0 then return end
 
-		if mover.arrived then
+		if mover.dodgeTarget or mover.arrived then
 			holdAt(root, target)
 			return
 		end
@@ -4090,7 +4360,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 	-- because the click goes where the camera points.
 	RunService:BindToRenderStep("WindowUI_face", Enum.RenderPriority.Camera.Value + 1, function()
 		local facing = mover.facing
-		if not facing or not mover.target then return end
+		if not facing or not mover.target or shared.WindowUI_fruitBusy then return end
 		local c = player.Character
 		local root = c and c:FindFirstChild("HumanoidRootPart")
 		if not root then return end
@@ -4345,7 +4615,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 
 	local BOSS_HEIGHT = 15.8 -- you hover this high above the boss
 	-- skill dodge used for EVERY boss fight (saber steps 12 + 15 and 打选中的Boss): while the boss uses a skill you jump every 0.2 s to the next of 4 spots around the boss: (+X,+Z) (-X,+Z) (-X,-Z) (+X,-Z) (Y unchanged)
-	local DODGE_X, DODGE_Z = 20, 20
+	local DODGE_X, DODGE_Z = 30, 30 -- boss dodge: X and Z within -30 .. 30
 
 	-- bosses found by the slow deep scan of ReplicatedStorage (see the boss list section): name -> model
 	local deepBossCache = {}
@@ -4435,7 +4705,11 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 	-- (the boss has to be seen first, then dead / gone; if it is not there yet, wait for it)
 	-- dodgeXOffset (and optional dodgeY): when the boss uses a skill, move to X = boss X + offset (Y stays the same unless dodgeY is set); bring npc is off while dodging.
 	-- noBring: keep bring npc off the whole fight.
+	local bossFighting = 0 -- >0 while fightBoss runs (it dodges the boss it fights; the general dodge below covers every other npc / boss)
+	local fightingBossName = nil -- name of the boss fightBoss is fighting right now
 	local function fightBoss(name, alive, dodgeY, dodgeXOffset, noBring, dodgeZOffset)
+		bossFighting += 1
+		fightingBossName = name
 		pcall(equipMelee)
 		if setBringNpc then setBringNpc(not noBring) end
 		if setAutoAttack then setAutoAttack(true) end
@@ -4444,10 +4718,9 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		local lastToast = os.clock()
 		local dodgeUntil = 0
 		local dodging = false
-		local dodgeOn = dodgeY ~= nil or dodgeXOffset ~= nil or dodgeZOffset ~= nil
-		local corner, lastFlip = 0, 0
-		local CORNERS = { { 1, 1 }, { -1, 1 }, { -1, -1 }, { 1, -1 } }
+		local dodgeOn = false -- follows the 躲避技能 button of the 发育设置 page
 		while alive() do
+			dodgeOn = shared.WindowUI_dodge.enabled == true
 			local deep = os.clock() - lastDeep > 3
 			if deep then lastDeep = os.clock() end
 			local m = findBossModel(name, deep)
@@ -4463,19 +4736,14 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 						if not dodging then
 							dodging = true
 							if setBringNpc then setBringNpc(false) end -- bring npc off while dodging
-							showToast("打Boss: " .. name .. " 用技能，每 0.2 秒换一个位置躲避")
 						end
 						dodgeUntil = os.clock() + 1 -- stay up for 1 s after the skill ends
 					end
 					if dodgeOn and os.clock() < dodgeUntil then
-						-- every 0.2 s jump to the next spot: (+X,+Z) -> (-X,+Z) -> (-X,-Z) -> (+X,-Z) -> ...
-						if os.clock() - lastFlip >= 0.2 then
-							corner = corner % #CORNERS + 1
-							lastFlip = os.clock()
-						end
-						local cx, cz = CORNERS[corner][1], CORNERS[corner][2]
+						-- dodge spot follows the 躲避模式 button (十字 / 转圈圈)
+						local cx, cz = shared.WindowUI_dodge.unit()
 						-- Y stays at the normal hover height (boss Y + 15.8) unless dodgeY is given
-						mover.target = Vector3.new(root.Position.X + math.abs(dodgeXOffset or 0) * cx, dodgeY or (root.Position.Y + BOSS_HEIGHT), root.Position.Z + math.abs(dodgeZOffset or 0) * cz)
+						mover.target = Vector3.new(root.Position.X + math.abs(dodgeXOffset or DODGE_X) * cx, dodgeY or (root.Position.Y + BOSS_HEIGHT), root.Position.Z + math.abs(dodgeZOffset or DODGE_Z) * cz)
 					else
 						if dodging then
 							dodging = false
@@ -4494,7 +4762,84 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		end
 		if setAutoAttack then setAutoAttack(false) end
 		if setBringNpc then setBringNpc(false) end
+		fightingBossName = nil
+		bossFighting -= 1
 	end
+
+	-- ===== 躲避技能: general dodge for npc (Workspace.Enemies) while no boss fight is running =====
+	-- Only runs while the 躲避技能 button is on. When an enemy near you uses a skill you jump every 0.2 s to the next of
+	-- 4 spots around it (+X,+Z) (-X,+Z) (-X,-Z) (+X,-Z), Y unchanged; bring npc is off meanwhile.
+	task.spawn(function()
+		local DODGE_RANGE = 70 -- normal npc
+		local NPC_DODGE = 20 -- normal npc dodge: X and Z within -20 .. 20 (bosses use DODGE_X / DODGE_Z = 30)
+		local centerIsBoss = false
+		local DODGE_RANGE_BOSS = 150 -- bosses: bigger range, their skills reach far
+		local dodgeUntil = 0
+		local active, center, dodgeY, home, bringWasOn = false, nil, nil, nil, false
+		local function endDodge()
+			active = false
+			mover.dodgeTarget = nil
+			local c = player.Character
+			local root = c and c:FindFirstChild("HumanoidRootPart")
+			if home and root and not mover.target then -- not farming: go back to where you stood
+				root.CFrame = CFrame.new(home) * root.CFrame.Rotation
+				root.AssemblyLinearVelocity = Vector3.zero
+			end
+			home = nil
+			if bringWasOn and setBringNpc then setBringNpc(true) end
+			bringWasOn = false
+		end
+		while true do
+			task.wait(active and 0.05 or 0.1)
+			local ok = pcall(function()
+				if not shared.WindowUI_dodge.enabled then
+					if active then endDodge() end
+					return
+				end
+				local c = player.Character
+				local myRoot = c and c:FindFirstChild("HumanoidRootPart")
+				local myHum = c and c:FindFirstChildOfClass("Humanoid")
+				if not myRoot or not myHum or myHum.Health <= 0 then
+					if active then endDodge() end
+					return
+				end
+				local enemies = workspace:FindFirstChild("Enemies")
+				if enemies then
+					local checkPos = center or myRoot.Position
+					for _, m in ipairs(enemies:GetChildren()) do
+						-- while fightBoss fights a boss it dodges that one itself; every other npc / boss is dodged here
+						if m:IsA("Model") and not (bossFighting > 0 and m.Name == fightingBossName) and bossIsAlive(m) then
+							local r = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart
+							local isBoss = shared.WindowUI_isBoss and shared.WindowUI_isBoss(m.Name)
+							if r and (r.Position - checkPos).Magnitude <= (isBoss and DODGE_RANGE_BOSS or DODGE_RANGE) and bossUsingSkill(m) then
+								center = r.Position
+								centerIsBoss = isBoss == true
+								dodgeUntil = os.clock() + 1 -- stay up for 1 s after the skill ends
+								if not active then
+									active = true
+									dodgeY = (mover.target and mover.target.Y) or myRoot.Position.Y
+									home = myRoot.Position
+									bringWasOn = shared.WindowUI_bringState and shared.WindowUI_bringState() or false
+									if setBringNpc then setBringNpc(false) end
+								end
+								break
+							end
+						end
+					end
+				end
+				if active then
+					if os.clock() < dodgeUntil and center then
+						local cx, cz = shared.WindowUI_dodge.unit()
+						mover.dodgeTarget = Vector3.new(center.X + (centerIsBoss and DODGE_X or NPC_DODGE) * cx, dodgeY, center.Z + (centerIsBoss and DODGE_Z or NPC_DODGE) * cz)
+					else
+						center = nil
+						endDodge()
+					end
+				end
+			end)
+			if not ok and active then endDodge() end
+		end
+	end)
 
 	-- face = {x, y, z} in degrees (the same numbers the webhook "cflame 跟朝向" button sends)
 	local SABER_STEPS = {
@@ -4664,6 +5009,9 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			n = string.lower(tostring(n)):gsub("[^%w]", "")
 			return (n:gsub("s$", ""))
 		end
+		-- npc that took more than SKIP_AFTER seconds to kill are skipped for good (weak keys: gone when the model is gone)
+		local SKIP_AFTER = 15
+		local skippedMobs = setmetatable({}, { __mode = "k" })
 		local function nearestMob(name)
 			local c = player.Character
 			local me = c and c:FindFirstChild("HumanoidRootPart")
@@ -4673,7 +5021,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 				local bestMob, bestDist
 				if container then
 					for _, m in ipairs(container:GetChildren()) do
-						if m:IsA("Model") and normName(m.Name) == wanted and bossIsAlive(m) then
+						if m:IsA("Model") and normName(m.Name) == wanted and not skippedMobs[m] and bossIsAlive(m) then
 							local r = mobRoot(m)
 							if r then
 								local d = (r.Position - me.Position).Magnitude
@@ -4690,19 +5038,30 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 
 		local function huntStageMob(st, abortFn)
 			local current
+			-- bring npc only brings the npc of this quest, nothing else that is near
+			local wantedName = normName(st.mobName)
+			shared.WindowUI_bringOnly = function(e) return normName(e.Name) == wantedName end
 			local waitingAtSpawn = false
 			local assigned = false -- true once a mob / spawn point is the target (so the quest NPC spot does not count)
+			local mobSince = nil -- when you arrived at the current mob
+			local floorY = nil -- Y (CFrame) when you got to the current mob: you never go lower than this until it is dead
+			local pulsedFor = nil -- with 躲避技能 on: the mob that already got its 0.1 s bring npc
 			while alive() and not abortFn() do
 				if not (current and bossIsAlive(current)) then
 					current = nearestMob(st.mobName) -- the old one died: take the next one
 					if current then
 						waitingAtSpawn = false
 						mover.arrived = false -- fly to the new one
+						mobSince = nil
 					end
+					floorY = nil -- the old one is dead / skipped: new mob, new floor
 				end
 				local r = mobRoot(current)
 				if current and r then
-					mover.target = r.Position + Vector3.new(0, MOB_HEIGHT, 0) -- follows it, stays there until it dies
+					-- follows it, stays there until it dies, but never lower than the Y you had when you got to it
+					local ty = r.Position.Y + MOB_HEIGHT
+					if floorY and ty < floorY then ty = floorY end
+					mover.target = Vector3.new(r.Position.X, ty, r.Position.Z)
 				elseif not waitingAtSpawn and st.points and st.points[1] then
 					-- none alive right now: wait at the first farm point of this stage, keep looking
 					waitingAtSpawn = true
@@ -4710,10 +5069,42 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 					mover.arrived = false
 				end
 				if (current and r) or waitingAtSpawn then assigned = true end
+				if current and r and mover.arrived and not floorY then
+					local myc = player.Character
+					local myr = myc and myc:FindFirstChild("HumanoidRootPart")
+					if myr then floorY = myr.Position.Y end
+				end
 				-- bring npc: off while flying to the mob, on once you are there
-				if setBringNpc then setBringNpc(assigned and mover.arrived) end
+				if shared.WindowUI_dodge and shared.WindowUI_dodge.enabled then
+					-- 躲避技能 on: bring npc stays off, only when you get above the npc it is on for 0.1 s, then off again
+					if setBringNpc then
+						if current and r and mover.arrived and pulsedFor ~= current then
+							pulsedFor = current
+							setBringNpc(true)
+							task.wait(0.1)
+							setBringNpc(false)
+						else
+							setBringNpc(false)
+						end
+					end
+				else
+					pulsedFor = nil
+					if setBringNpc then setBringNpc(assigned and mover.arrived) end
+				end
+				-- always on: this npc was not dead 15 s after you got to it -> skip it for good, take the next one
+				if current and r and bossIsAlive(current) and mover.arrived then
+					mobSince = mobSince or os.clock()
+					if os.clock() - mobSince >= SKIP_AFTER then
+						skippedMobs[current] = true
+						showToast("发育: " .. tostring(current.Name) .. " " .. SKIP_AFTER .. " 秒没打死，永久跳过")
+						current, mobSince = nil, nil
+					end
+				else
+					mobSince = nil
+				end
 				task.wait(0.1)
 			end
+			shared.WindowUI_bringOnly = nil -- left the stage / farm off: no filter any more
 		end
 
 		-- click the middle of the screen a few times (used for the stage steps that need taps)
@@ -4760,7 +5151,8 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 					end
 				end
 			end
-			moveTo(st.questPos)
+			-- fly STAGE2_EXTRA_HEIGHT above the quest NPC spot (same height as the farm points), not at ground level
+			moveTo(st.questPos + Vector3.new(0, STAGE2_EXTRA_HEIGHT, 0))
 		end
 
 		-- keep the melee in your hand
@@ -4865,6 +5257,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 	}
 	local BOSS_SET = {}
 	for _, n in ipairs(BOSS_LIST) do BOSS_SET[string.lower(n)] = true end
+	shared.WindowUI_isBoss = function(n) return BOSS_SET[string.lower(tostring(n))] == true end -- used by the general 躲避技能
 
 	local selectedBoss = nil -- the boss name that was picked
 	local bossToken = 0
@@ -5312,6 +5705,479 @@ addToggle(espPage, "透视选到的玩家", false, function(state)
 end)
 
 addToggle(espPage, "透视全部玩家", false, espAll.set)
+
+-- ===== 水果 page: 抽果 / 捡水果 (from findfruit) and 透视水果 (on the 透视 page); only in the 发育 games =====
+if isFarmGame then
+	local fruitPage = shared.WindowUI_fruitPage
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	local HttpService = game:GetService("HttpService")
+
+	-- fruit id (animation / mesh) -> name, image, rarity
+	local FruitData = {
+		["rbxassetid://15124425041"] = { Name = "Rocket Fruit", Image = "rbxassetid://124904243114736", Rarity = "Common" },
+		["rbxassetid://15123685330"] = { Name = "Spin Fruit", Image = "rbxassetid://125987181378388", Rarity = "Common" },
+		["rbxassetid://15123613404"] = { Name = "Blade Fruit", Image = "rbxassetid://133974387882071", Rarity = "Common" },
+		["rbxassetid://15123689268"] = { Name = "Spring Fruit", Image = "rbxassetid://134013067789926", Rarity = "Common" },
+		["rbxassetid://15123595806"] = { Name = "Bomb Fruit", Image = "rbxassetid://139922914635788", Rarity = "Common" },
+		["rbxassetid://15123677932"] = { Name = "Smoke Fruit", Image = "rbxassetid://99523390558254", Rarity = "Common" },
+		["rbxassetid://15124220207"] = { Name = "Spike Fruit", Image = "rbxassetid://124890777809197", Rarity = "Common" },
+		["rbxassetid://121545956771325"] = { Name = "Flame Fruit", Image = "rbxassetid://97880651761965", Rarity = "Uncommon" },
+		["rbxassetid://15100433167"] = { Name = "Ice Fruit", Image = "rbxassetid://136877468840396", Rarity = "Uncommon" },
+		["rbxassetid://15123673019"] = { Name = "Sand Fruit", Image = "rbxassetid://93883477293511", Rarity = "Uncommon" },
+		["rbxassetid://15123618591"] = { Name = "Dark Fruit", Image = "rbxassetid://115322940089418", Rarity = "Uncommon" },
+		["rbxassetid://77885466312115"] = { Name = "Eagle Fruit", Image = "rbxassetid://74870738047722", Rarity = "Uncommon" },
+		["rbxassetid://15112600534"] = { Name = "Diamond Fruit", Image = "rbxassetid://119743790291961", Rarity = "Uncommon" },
+		["rbxassetid://15123640714"] = { Name = "Light Fruit", Image = "rbxassetid://71526210186918", Rarity = "Rare" },
+		["rbxassetid://15123668008"] = { Name = "Rubber Fruit", Image = "rbxassetid://122402408521248", Rarity = "Rare" },
+		["rbxassetid://15123662036"] = { Name = "Ghost Fruit", Image = "rbxassetid://115906333233054", Rarity = "Rare" },
+		["rbxassetid://15123645682"] = { Name = "Magma Fruit", Image = "rbxassetid://119356630077347", Rarity = "Rare" },
+		["rbxassetid://15123659214"] = { Name = "Quake Fruit", Image = "rbxassetid://136765989753584", Rarity = "Legendary" },
+		["rbxassetid://15123606541"] = { Name = "Buddha Fruit", Image = "rbxassetid://99168481648562", Rarity = "Legendary" },
+		["rbxassetid://15123643097"] = { Name = "Love Fruit", Image = "rbxassetid://93996455419183", Rarity = "Legendary" },
+		["rbxassetid://15123681598"] = { Name = "Spider Fruit", Image = "rbxassetid://131967190012072", Rarity = "Legendary" },
+		["rbxassetid://116828771482820"] = { Name = "Creation Fruit", Image = "rbxassetid://116575631037600", Rarity = "Legendary" },
+		["rbxassetid://15123679712"] = { Name = "Sound Fruit", Image = "rbxassetid://114098174367759", Rarity = "Legendary" },
+		["rbxassetid://15123654553"] = { Name = "Phoenix Fruit", Image = "rbxassetid://106988656246811", Rarity = "Legendary" },
+		["rbxassetid://15123656798"] = { Name = "Portal Fruit", Image = "rbxassetid://94632418000932", Rarity = "Legendary" },
+		["rbxassetid://15123670514"] = { Name = "Rumble Fruit", Image = "rbxassetid://112807922264832", Rarity = "Legendary" },
+		["rbxassetid://15123652069"] = { Name = "Pain Fruit", Image = "rbxassetid://72125923104449", Rarity = "Legendary" },
+		["rbxassetid://15123587371"] = { Name = "Blizzard Fruit", Image = "rbxassetid://136766547178278", Rarity = "Legendary" },
+		["rbxassetid://15123633312"] = { Name = "Gravity Fruit", Image = "rbxassetid://84292144182069", Rarity = "Mythical" },
+		["rbxassetid://15123648309"] = { Name = "Mammoth Fruit", Image = "rbxassetid://117344163367778", Rarity = "Mythical" },
+		["rbxassetid://15694681122"] = { Name = "T-Rex Fruit", Image = "rbxassetid://111080443643455", Rarity = "Mythical" },
+		["rbxassetid://15123624401"] = { Name = "Dough Fruit", Image = "rbxassetid://108984363494229", Rarity = "Mythical" },
+		["rbxassetid://15123675904"] = { Name = "Shadow Fruit", Image = "rbxassetid://117499868462830", Rarity = "Mythical" },
+		["rbxassetid://10773719142"] = { Name = "Venom Fruit", Image = "rbxassetid://97423516356340", Rarity = "Mythical" },
+		["rbxassetid://15123616275"] = { Name = "Control Fruit", Image = "rbxassetid://96155264810651", Rarity = "Mythical" },
+		["rbxassetid://118054805452821"] = { Name = "Gas Fruit", Image = "rbxassetid://99827714105845", Rarity = "Mythical" },
+		["rbxassetid://11911905519"] = { Name = "Spirit Fruit", Image = "rbxassetid://74999669338772", Rarity = "Mythical" },
+		["rbxassetid://703949232107"] = { Name = "Tiger Fruit", Image = "rbxassetid://135188150527869", Rarity = "Mythical" },
+		["rbxassetid://115276580506154"] = { Name = "Yeti Fruit", Image = "rbxassetid://79585045368547", Rarity = "Mythical" },
+		["rbxassetid://15487764876"] = { Name = "Kitsune Fruit", Image = "rbxassetid://110190562050491", Rarity = "Mythical" },
+		["rbxassetid://95749033139458"] = { Name = "Dragon Fruit", Image = "rbxassetid://122384981573934", Rarity = "Mythical" },
+	}
+
+	local FruitByName = {}
+	for _, d in pairs(FruitData) do
+		FruitByName[d.Name:gsub(" Fruit$", ""):lower()] = d
+	end
+	local RarityColor = {
+		Common = "rgb(179, 179, 179)", Uncommon = "rgb(92, 140, 211)", Rare = "rgb(140, 82, 255)",
+		Legendary = "rgb(213, 43, 228)", Mythical = "rgb(238, 47, 50)",
+	}
+
+	local function identifyFruit(tool)
+		local original = tool:GetAttribute("OriginalName") or tool:GetAttribute("FruitName")
+		if typeof(original) == "string" then
+			local key = original:gsub(" Fruit$", ""):lower()
+			if FruitByName[key] then return FruitByName[key] end
+		end
+		local toolName = tool.Name:gsub(" Fruit$", ""):lower()
+		local firstHalf = toolName:match("^(.-)%-")
+		if firstHalf and FruitByName[firstHalf] then return FruitByName[firstHalf] end
+		if FruitByName[toolName] then return FruitByName[toolName] end
+		for _, d in ipairs(tool:GetDescendants()) do
+			local id = nil
+			if d:IsA("Animation") then id = d.AnimationId
+			elseif d:IsA("SpecialMesh") or d:IsA("MeshPart") then id = d.MeshId end
+			if id and FruitData[id] then return FruitData[id] end
+		end
+		return nil
+	end
+
+	local function renderPart(obj)
+		if obj:IsA("BasePart") then return obj end
+		local handle = obj:FindFirstChild("Handle")
+		if handle and handle:IsA("BasePart") then return handle end
+		if obj:IsA("Model") and obj.PrimaryPart then return obj.PrimaryPart end
+		return obj:FindFirstChildWhichIsA("BasePart")
+	end
+
+	-- the fruits lying in the world (workspace and workspace.Fruits)
+	local function collectWorldFruits()
+		local fruits, seen = {}, {}
+		local function scan(container)
+			for _, obj in ipairs(container:GetChildren()) do
+				if not seen[obj] and string.find(obj.Name, "Fruit") and obj:FindFirstChild("Handle") then
+					seen[obj] = true
+					fruits[#fruits + 1] = obj
+				end
+			end
+		end
+		scan(workspace)
+		local folder = workspace:FindFirstChild("Fruits")
+		if folder then scan(folder) end
+		return fruits
+	end
+
+	local function myRootPart()
+		local c = player.Character
+		return c and c:FindFirstChild("HumanoidRootPart")
+	end
+
+	-- ===== 透视水果 (switch on the 透视 page) =====
+	local fruitEspOn = false
+	local function fruitEspClear()
+		for _, fruit in ipairs(collectWorldFruits()) do
+			local part = renderPart(fruit)
+			local b = part and part:FindFirstChild("Fruit ESP")
+			if b then pcall(function() b:Destroy() end) end
+		end
+	end
+	local function fruitEspUpdate()
+		local me = myRootPart()
+		for _, fruit in ipairs(collectWorldFruits()) do
+			local part = renderPart(fruit)
+			if part then
+				local data = identifyFruit(fruit)
+				local name, image, color = fruit.Name, nil, "rgb(200,200,200)"
+				if data then
+					name, image, color = data.Name, data.Image, RarityColor[data.Rarity] or "rgb(255,255,255)"
+				end
+				local dist = me and math.floor((part.Position - me.Position).Magnitude) or 0
+				local bill = part:FindFirstChild("Fruit ESP")
+				if not bill then
+					bill = Instance.new("BillboardGui")
+					bill.Name = "Fruit ESP"
+					bill.Size = UDim2.new(0, 200, 0, 34)
+					bill.StudsOffset = Vector3.new(0, 2, 0)
+					bill.Adornee = part
+					bill.AlwaysOnTop = true
+					bill.MaxDistance = math.huge
+					bill.LightInfluence = 0
+					bill.ResetOnSpawn = false
+					bill.Parent = part
+				end
+				local lbl = bill:FindFirstChild("Label")
+				if not lbl then
+					lbl = Instance.new("TextLabel")
+					lbl.Name = "Label"
+					lbl.Font = Enum.Font.FredokaOne
+					lbl.TextSize = 10
+					lbl.RichText = true
+					lbl.Size = UDim2.new(1, 0, 1, 0)
+					lbl.BackgroundTransparency = 1
+					lbl.TextStrokeTransparency = 0
+					lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+					lbl.Parent = bill
+				end
+				lbl.Text = string.format("<font color='%s'>%s</font> <font color='rgb(255,220,40)'>[%dm]</font>", color, name, dist)
+				if image then
+					local img = bill:FindFirstChild("ItemImage")
+					if not img then
+						img = Instance.new("ImageLabel")
+						img.Name = "ItemImage"
+						img.BackgroundTransparency = 1
+						img.BorderSizePixel = 0
+						img.Position = UDim2.fromOffset(80, -28)
+						img.Size = UDim2.fromOffset(40, 40)
+						img.Parent = bill
+					end
+					img.Image = image
+				end
+			end
+		end
+	end
+	task.spawn(function()
+		while task.wait(0.5) do
+			if fruitEspOn then pcall(fruitEspUpdate) end
+		end
+	end)
+	addToggle(espPage, "透视水果", false, function(state)
+		fruitEspOn = state
+		if not state then pcall(fruitEspClear) end
+	end)
+
+	-- ===== 抽水果: buy from the ZiolesGacha box, every 2 hours while the switch is on =====
+	local function rollFruitOnce()
+		local response
+		local ok = pcall(function()
+			response = ReplicatedStorage:WaitForChild("Modules"):WaitForChild("Net"):WaitForChild("RF/GachaNetworkRF")
+				:InvokeServer({ Context = "Purchase", BoxName = "ZiolesGacha" })
+		end)
+		if not ok then
+			showToast("抽果失败")
+			return
+		end
+		if response ~= nil then
+			local text = tostring(response)
+			if type(response) == "table" then
+				local okJ, enc = pcall(function() return HttpService:JSONEncode(response) end)
+				if okJ then text = enc end
+			end
+			showToast("抽果结果: " .. text)
+		end
+	end
+	local gachaGen = 0
+	addToggle(fruitPage, "自动抽果", false, function(state)
+		gachaGen += 1
+		if not state then return end
+		local myGen = gachaGen
+		task.spawn(function()
+			while gachaGen == myGen do
+				rollFruitOnce()
+				for _ = 1, 7200 do -- 2 hours, checked every second
+					if gachaGen ~= myGen then return end
+					task.wait(1)
+				end
+			end
+		end)
+	end)
+	addButton(fruitPage, "抽一次果", function()
+		task.spawn(rollFruitOnce)
+	end)
+
+	-- ===== 保存水果: store every fruit in the backpack / hand into the fruit storage =====
+	local storeOn = false
+	local storeBlackList, storeFails = {}, {}
+	task.spawn(function()
+		while true do
+			if storeOn then
+				pcall(function()
+					local containers = {}
+					local backpack = player:FindFirstChild("Backpack")
+					if backpack then containers[#containers + 1] = backpack end
+					if player.Character then containers[#containers + 1] = player.Character end
+					for _, container in ipairs(containers) do
+						for _, tool in ipairs(container:GetChildren()) do
+							if not storeOn then return end
+							if tool:IsA("Tool") and string.find(tool.Name, "Fruit", 1, true) then
+								local key = tool:GetAttribute("OriginalName") or tool.Name
+								if not storeBlackList[key] then
+									local home = tool.Parent
+									pcall(function()
+										ReplicatedStorage.Remotes.CommF_:InvokeServer("StoreFruit", key, tool)
+									end)
+									task.wait(0.2)
+									if tool.Parent == home then -- still there: after 3 fails stop trying this fruit
+										storeFails[key] = (storeFails[key] or 0) + 1
+										if storeFails[key] >= 3 then storeBlackList[key] = true end
+									else
+										storeFails[key] = nil
+									end
+								end
+							end
+						end
+					end
+				end)
+			end
+			task.wait(0.5)
+		end
+	end)
+	addToggle(fruitPage, "保存水果", false, function(state)
+		storeOn = state
+		if state then storeBlackList, storeFails = {}, {} end
+	end)
+
+	-- ===== 捡水果: fly to the nearest fruit lying in the world (no server hop) =====
+	local FRUIT_FLY_SPEED = 190
+	local pickOn = false
+	local flightVel, flightForce, flightAtt = nil, nil, nil
+	local orbitOffset, nextOrbit = nil, 0
+	local moving = false
+
+	local function clearFlight()
+		if flightVel then flightVel:Destroy(); flightVel = nil end
+		if flightForce then flightForce:Destroy(); flightForce = nil end
+		if flightAtt then flightAtt:Destroy(); flightAtt = nil end
+	end
+	local function setupFlight(hrp)
+		clearFlight()
+		flightAtt = Instance.new("Attachment")
+		flightAtt.Name = "WindowUI_FruitAtt"
+		flightAtt.Parent = hrp
+		flightVel = Instance.new("LinearVelocity")
+		flightVel.Name = "WindowUI_FruitVel"
+		flightVel.MaxForce = math.huge
+		flightVel.VelocityConstraintMode = Enum.VelocityConstraintMode.Vector
+		flightVel.VectorVelocity = Vector3.zero
+		flightVel.Attachment0 = flightAtt
+		flightVel.Parent = hrp
+		local mass = 0
+		for _, part in ipairs(hrp.Parent:GetDescendants()) do
+			if part:IsA("BasePart") and not part.Massless then mass += part:GetMass() end
+		end
+		flightForce = Instance.new("VectorForce")
+		flightForce.Name = "WindowUI_FruitAntiGrav"
+		flightForce.ApplyAtCenterOfMass = true
+		flightForce.Attachment0 = flightAtt
+		flightForce.Force = Vector3.new(0, mass * workspace.Gravity, 0)
+		flightForce.Parent = hrp
+	end
+	local function setCharCollide(char, on)
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then
+				if not on then
+					part.CanCollide = false
+				else
+					local n = part.Name
+					if n == "HumanoidRootPart" or n == "UpperTorso" or n == "LowerTorso" or n == "Head" then
+						part.CanCollide = true
+					end
+				end
+			end
+		end
+	end
+	local function stopFlight()
+		clearFlight()
+		orbitOffset, nextOrbit = nil, 0
+		local char = player.Character
+		if char then
+			setCharCollide(char, true)
+			local hum = char:FindFirstChildOfClass("Humanoid")
+			local hrp = char:FindFirstChild("HumanoidRootPart")
+			if hum then
+				hum.PlatformStand = false
+				hum:ChangeState(Enum.HumanoidStateType.Running)
+			end
+			if hrp then
+				hrp.AssemblyLinearVelocity = Vector3.zero
+				hrp.AssemblyAngularVelocity = Vector3.zero
+			end
+		end
+	end
+
+	-- 稀有度筛选: only the ticked rarities are picked up ("Unknown" = a fruit that could not be identified)
+	local pickRarity = { Mythical = true, Legendary = true, Rare = true, Uncommon = true, Common = true, Unknown = true }
+	local function fruitWanted(v)
+		local data = identifyFruit(v)
+		return pickRarity[data and data.Rarity or "Unknown"] == true
+	end
+
+	-- 捡水果 has a higher priority than 发育: while it flies to a fruit the 发育 mover stands still, and
+	-- when there is no fruit left the mover flies on from where you are
+	local function setFruitBusy(v)
+		v = v == true
+		if (shared.WindowUI_fruitBusy == true) == v then return end
+		shared.WindowUI_fruitBusy = v
+		if not v and shared.WindowUI_mover then
+			shared.WindowUI_mover.arrived = false
+		end
+	end
+
+	-- the whole map: no distance limit, the nearest wanted fruit anywhere in the world is the target
+	local function closestFruit(hrp)
+		local best, bestDist = nil, math.huge
+		for _, v in ipairs(collectWorldFruits()) do
+			local handle = v:FindFirstChild("Handle")
+			if handle and handle.Position.Y >= 0 and fruitWanted(v) then
+				local d = (handle.Position - hrp.Position).Magnitude
+				if d < bestDist then best, bestDist = handle, d end
+			end
+		end
+		return best, bestDist
+	end
+
+	local jumpTimer = 0
+	RunService.RenderStepped:Connect(function(dt)
+		if not pickOn then
+			if moving then
+				moving = false
+				stopFlight()
+			end
+			setFruitBusy(false)
+			return
+		end
+		local char = player.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not hrp or not hum or hum.Health <= 0 then
+			setFruitBusy(false)
+			return
+		end
+		local handle, dist = closestFruit(hrp)
+		if handle then
+			setFruitBusy(true)
+			moving = true
+			hum.PlatformStand = true
+			hum:ChangeState(Enum.HumanoidStateType.Physics)
+			setCharCollide(char, false)
+			if dist <= 8 then
+				hrp.CFrame = handle.CFrame + Vector3.new(0, 3, 0) -- touch it, the game picks it up
+				if flightVel then flightVel.VectorVelocity = Vector3.zero end
+				hum.Jump = true
+			else
+				if not flightVel or flightVel.Parent ~= hrp then setupFlight(hrp) end
+				local now = os.clock()
+				if not orbitOffset or now >= nextOrbit then
+					local d = Vector3.new(math.random() * 2 - 1, math.random() * 2 - 1, math.random() * 2 - 1)
+					if d.Magnitude > 0 then d = d.Unit end
+					orbitOffset = d * math.random(1, 20)
+					nextOrbit = now + 0.05
+				end
+				local moveTarget = handle.Position + orbitOffset
+				local dir = moveTarget - hrp.Position
+				if dir.Magnitude > 0.1 then
+					flightVel.VectorVelocity = dir.Unit * FRUIT_FLY_SPEED
+				else
+					flightVel.VectorVelocity = Vector3.zero
+				end
+				local lookAt = Vector3.new(moveTarget.X, hrp.Position.Y, moveTarget.Z)
+				if (lookAt - hrp.Position).Magnitude > 0.1 then
+					hrp.CFrame = CFrame.new(hrp.Position, lookAt)
+				end
+				jumpTimer += dt
+				if jumpTimer >= 0.3 then
+					jumpTimer = 0
+					hum.Jump = true
+				end
+			end
+		else
+			if moving then
+				moving = false -- no fruit left: stand up again and wait for the next one
+				stopFlight()
+			end
+			setFruitBusy(false) -- back to 发育
+		end
+	end)
+	addToggle(fruitPage, "捡水果", false, function(state)
+		pickOn = state
+		if not state then
+			if moving then
+				moving = false
+				stopFlight()
+			end
+			setFruitBusy(false)
+		end
+	end)
+
+	-- 稀有度筛选: a button that opens the list of rarities, each one a switch (all on at the start)
+	local RARITIES = {
+		{ "Mythical", "神话 Mythical" }, { "Legendary", "传说 Legendary" }, { "Rare", "稀有 Rare" },
+		{ "Uncommon", "罕见 Uncommon" }, { "Common", "普通 Common" }, { "Unknown", "未知 Unknown" },
+	}
+	local rarityList = Instance.new("Frame")
+	rarityList.Name = "水果稀有度"
+	rarityList.Size = UDim2.new(1, 0, 0, 0)
+	rarityList.AutomaticSize = Enum.AutomaticSize.Y
+	rarityList.BackgroundTransparency = 1
+	rarityList.Visible = false
+	local rarityLayout = Instance.new("UIListLayout")
+	rarityLayout.Padding = UDim.new(0, 6)
+	rarityLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	rarityLayout.Parent = rarityList
+	local rarityBtn
+	local function refreshRarityBtn()
+		local names = {}
+		for _, r in ipairs(RARITIES) do
+			if pickRarity[r[1]] then names[#names + 1] = r[2]:match("^(%S+)") end
+		end
+		rarityBtn.Text = "稀有度筛选:  " .. (#names > 0 and table.concat(names, "、") or "未选择(不捡)") .. (rarityList.Visible and "  ▲" or "  ▼")
+	end
+	rarityBtn = addButton(fruitPage, "稀有度筛选", function()
+		rarityList.Visible = not rarityList.Visible
+		refreshRarityBtn()
+	end)
+	rarityList.Parent = fruitPage
+	rarityList.LayoutOrder = #fruitPage:GetChildren()
+	for _, r in ipairs(RARITIES) do
+		addToggle(rarityList, r[2], true, function(state)
+			pickRarity[r[1]] = state
+			refreshRarityBtn()
+		end)
+	end
+	refreshRarityBtn()
+end
 
 -- ===== webhook page (only for specific account names) =====
 -- Compared with Player.Name (the username, not the display name), lowercase, spaces removed.
