@@ -884,7 +884,7 @@ do
 	local FILE = "WindowUI_Save.json"
 	local S = { data = {}, toggles = {}, rows = {}, used = {}, seq = 0, pending = false }
 	shared.WindowUI_save = S
-	S.jobKeys = { ["前置任务/获得saber"] = true, ["发育/发育"] = true, ["发育/打选中的Boss"] = true }
+	S.jobKeys = { ["前置任务/获得saber"] = true, ["前置任务/二海前置"] = true, ["发育/发育"] = true, ["发育/打选中的Boss"] = true }
 	S.canFile = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
 
 	if S.canFile then
@@ -1102,9 +1102,7 @@ addTab("透视", espPage)
 addTab("设置", settingsPage)
 
 -- ===== 前置任务 page =====
-addToggle(prePage, "二海前置", false, function(state)
-	-- empty for now
-end)
+-- (二海前置 toggle is created right under 获得saber, because it needs the mover and the helpers there)
 
 -- ===== 发育设置 page: add your buttons to mainPage here =====
 
@@ -4892,23 +4890,11 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		{ boss = "Saber Expert", dodgeXOffset = DODGE_X, dodgeZOffset = DODGE_Z }, -- stay above Saber Expert (y + 15.8) with 自动攻击 + bring npc until it dies; while he uses a skill, X = boss X - 20 and Z = boss Z - 20 (Y unchanged), bring npc off
 	}
 
-	local saberBtn
-	saberBtn, setSaberSwitch = addToggle(prePage, "获得saber", false, function(state)
-		saberToken += 1
-		mover.target = nil
-		mover.facing = nil
-		if not state then
-			if setAutoAttack then setAutoAttack(false) end
-			if setBringNpc then setBringNpc(false) end
-			return
-		end
-		local myToken = saberToken
-		local function alive() return myToken == saberToken end
-
-		task.spawn(function()
-			for i, step in ipairs(SABER_STEPS) do
+	-- runs a list of steps (used by 获得saber and 二海前置); returns true when every step is done
+	mover.runSteps = function(tag, steps, alive)
+			for i, step in ipairs(steps) do
 				if not alive() then return end
-				showToast("获得saber: 第 " .. i .. " / " .. #SABER_STEPS .. " 步")
+				showToast(tag .. ": 第 " .. i .. " / " .. #steps .. " 步")
 
 				mover.facing = step.face and CFrame.fromOrientation(
 					math.rad(step.face[1]), math.rad(step.face[2]), math.rad(step.face[3])) or nil
@@ -4939,7 +4925,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 						n = interactNearby(step.radius or 25, true)
 					end
 					if n == 0 then
-						showToast("获得saber: 第 " .. i .. " 步附近没按到提示，看控制台")
+						showToast(tag .. ": 第 " .. i .. " 步附近没按到提示，看控制台")
 					end
 				end
 				if step.talk then
@@ -4951,21 +4937,28 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 				if step.torch then
 					task.wait(0.4)
 					if not equipTorch() then
-						showToast("获得saber: 背包里找不到 Torch")
+						showToast(tag .. ": 背包里找不到 Torch")
 					end
 					task.wait(0.4)
 				end
 				if step.relic then
 					task.wait(0.4)
 					if not equipRelic() then
-						showToast("获得saber: 背包里找不到 Relic")
+						showToast(tag .. ": 背包里找不到 Relic")
 					end
 					task.wait(0.4)
 				end
 				if step.cup then
 					task.wait(0.4)
 					if not equipCup() then
-						showToast("获得saber: 背包里找不到 Cup")
+						showToast(tag .. ": 背包里找不到 Cup")
+					end
+				end
+				if step.key then
+					task.wait(0.4)
+					if not equipByName("key") then
+						showToast(tag .. ": 背包里找不到 Key")
+						return false
 					end
 				end
 				if step.clickUntil then
@@ -4975,7 +4968,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 						saberClick(1, alive) -- one click (it waits 0.5 s by itself)
 						if os.clock() - lastToast > 20 then
 							lastToast = os.clock()
-							showToast("获得saber: 还在点击，等背包里出现 " .. step.clickUntil)
+							showToast(tag .. ": 还在点击，等背包里出现 " .. step.clickUntil)
 						end
 					end
 					if not alive() then return end
@@ -4988,17 +4981,95 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 					fightBoss(step.boss, alive, step.dodgeY, step.dodgeXOffset, nil, step.dodgeZOffset)
 					if not alive() then return end
 				end
+				if step.toast then showToast(step.toast) end
 				if step.wait then
 					local untilTime = os.clock() + step.wait
 					while alive() and os.clock() < untilTime do task.wait(0.1) end
 				end
 			end
+		return true
+	end
+
+	local saberBtn
+	saberBtn, setSaberSwitch = addToggle(prePage, "获得saber", false, function(state)
+		saberToken += 1
+		mover.target = nil
+		mover.facing = nil
+		if not state then
+			if setAutoAttack then setAutoAttack(false) end
+			if setBringNpc then setBringNpc(false) end
+			return
+		end
+		-- check 1: the level has to be 200 or more
+		if (getLevel() or 0) < 200 then
+			showToast("等级没达到200级 刷不了")
+			task.defer(function() setSaberSwitch(false) end)
+			return
+		end
+		-- check 2: already have the saber in the backpack
+		if hasTool("saber") then
+			showToast("背包里已有saber")
+			task.defer(function() setSaberSwitch(false) end)
+			return
+		end
+		if mover.setSea2 then mover.setSea2(false) end -- the mover follows one job at a time
+		local myToken = saberToken
+		local function alive() return myToken == saberToken end
+
+		task.spawn(function()
+			local done = mover.runSteps("获得saber", SABER_STEPS, alive)
 			if not alive() then return end
-			showToast("获得saber: 流程完成")
+			if done then showToast("获得saber: 流程完成") end
 			setSaberSwitch(false) -- the switch goes back to OFF; this also stops the mover
 		end)
 	end)
 	saberBtn.LayoutOrder = 1 -- keep it above 二海前置
+
+	-- ===== 二海前置 (前置任务 page) =====
+	do
+		local SEA1_PLACE = 2753915549
+		local sea2Token = 0
+		local sea2Btn, setSea2
+		local SEA2_STEPS = {
+			{ pos = Vector3.new(4875.81, 10.62, 719.20), interact = true, radius = 40, nearest = true, wait = 1 }, -- talk to the cflame npc, take the quest
+			{ pos = Vector3.new(1291.34, 23.65, -1359.42), face = { 0.00, 46.05, -0.00 }, key = true, clicks = 1, wait = 1 }, -- hold the Key from the backpack, click, wait 1 s
+			{ boss = "Ice Admiral", dodgeXOffset = DODGE_X, dodgeZOffset = DODGE_Z }, -- fight Ice Admiral until it dies
+			{ pos = Vector3.new(-1133.93, 9.78, 1718.48), toast = "已解锁二海" },
+		}
+		sea2Btn, setSea2 = addToggle(prePage, "二海前置", false, function(state)
+			sea2Token += 1
+			mover.target = nil
+			mover.facing = nil
+			if not state then
+				if setAutoAttack then setAutoAttack(false) end
+				if setBringNpc then setBringNpc(false) end
+				return
+			end
+			-- check 2: already in the second sea (or later) = second sea unlocked
+			if game.PlaceId ~= SEA1_PLACE then
+				showToast("已解锁二海")
+				task.defer(function() setSea2(false) end)
+				return
+			end
+			-- check 1: the level has to be 700 or more
+			if (getLevel() or 0) < 700 then
+				showToast("等级没达到700级")
+				task.defer(function() setSea2(false) end)
+				return
+			end
+			if setSaberSwitch then setSaberSwitch(false) end -- the mover follows one job at a time
+			local myToken = sea2Token
+			local function alive() return myToken == sea2Token end
+
+			task.spawn(function()
+				mover.runSteps("二海前置", SEA2_STEPS, alive)
+				if not alive() then return end
+				setSea2(false)
+			end)
+		end)
+		sea2Btn.LayoutOrder = 2
+		mover.setSea2 = setSea2
+	end
 
 	local _, setFarmSwitch = addToggle(farmPage, "发育", false, function(state)
 		farmToken += 1
@@ -5476,6 +5547,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		-- the mover can only follow one job at a time: stop 发育 and 获得saber first
 		if setFarmSwitch then setFarmSwitch(false) end
 		if setSaberSwitch then setSaberSwitch(false) end
+		if mover.setSea2 then mover.setSea2(false) end
 
 		local name = selectedBoss
 		local myToken = bossToken
