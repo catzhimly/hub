@@ -3782,6 +3782,8 @@ do
 		local SCRIPT_URL = "https://raw.githubusercontent.com/catzhimly/hub/refs/heads/main/cathub"
 		local DEFAULT_AUTO_EXECUTE = true
 		local FLAG_FILE = "WindowUI_Hub.file"
+		local HOP_FILE = "WindowUI_Hop.file" -- written only when a teleport (server hop) starts; the queued code only runs if it is fresh
+		local HOP_MAX_AGE = 180
 		local AEnv = (getgenv and getgenv()) or _G
 
 		-- ResolveQueueFunction
@@ -3825,6 +3827,10 @@ do
 				-- the switch was turned off after this code was queued: do nothing
 				string.format("    local off = false pcall(function() if isfile and isfile(%q) and readfile(%q) == 'false' then off = true end end)", FLAG_FILE, FLAG_FILE),
 				"    if off then return end",
+				-- only inject after a server hop: the hop marker must exist and be fresh; it is consumed right away,
+				-- so leaving the game and joining again (no hop marker) does NOT inject
+				string.format("    local canRun = true if isfile and readfile and writefile then canRun = false pcall(function() if isfile(%q) then local t = tonumber(readfile(%q)) if t and math.abs(os.time() - t) <= %d then canRun = true end writefile(%q, '0') end end) end", HOP_FILE, HOP_FILE, HOP_MAX_AGE, HOP_FILE),
+				"    if not canRun then return end",
 				"    getgenv().WindowUI_AutoExecute = true",
 				string.format("    local url = %q", SCRIPT_URL),
 				"    local src, lastErr = nil, nil",
@@ -3867,15 +3873,29 @@ do
 		end
 		print(string.format("[WindowUI] queue api: %s | auto execute: %s", QueueApiName, tostring(autoExecute)))
 
-		-- findfruit calls QueueReExecute right before its own teleport; here the teleport can also come from the
-		-- game, so it is queued when the switch goes on and when a teleport starts (no queueing at script load)
+		-- Hop detection: when a teleport starts, write the hop marker and (re)queue the loader.
+		-- If the teleport fails, the marker is cleared so a later re-join does not inject.
+		local function MarkHop()
+			if writefile then pcall(function() writefile(HOP_FILE, tostring(os.time())) end) end
+		end
+		local function ClearHop()
+			if writefile then pcall(function() writefile(HOP_FILE, "0") end) end
+		end
 		pcall(function()
 			player.OnTeleport:Connect(function(state)
 				if state == Enum.TeleportState.Started or state == Enum.TeleportState.RequestedFromServer then
+					if autoExecute == false then return end
+					MarkHop()
 					QueueReExecute()
+				elseif state == Enum.TeleportState.Failed then
+					ClearHop()
 				end
 			end)
 		end)
+		pcall(function()
+			game:GetService("TeleportService").TeleportInitFailed:Connect(function() ClearHop() end)
+		end)
+		ClearHop() -- a fresh load (first run or after a hop) consumes any old marker
 
 		addToggle(mainPage, "自动重新注入", DEFAULT_AUTO_EXECUTE, function(state)
 			SaveAutoExecute(state)
@@ -3888,6 +3908,22 @@ do
 				showToast("已开启自动执行")
 			else
 				showToast("已关闭自动执行")
+			end
+		end)
+
+		-- queue once at load so the loader is already waiting when a hop happens (also covers game-made teleports);
+		-- it only runs if the hop marker is fresh, so leaving and re-joining will not inject
+		task.spawn(function()
+			task.wait()
+			if autoExecute then
+				if not QueueFunction then
+					showToast("未检测到队列API，跳服后无法自动执行")
+					return
+				end
+				pcall(function() writefile(FLAG_FILE, "true") end)
+				QueueReExecute()
+			else
+				pcall(function() writefile(FLAG_FILE, "false") end)
 			end
 		end)
 	end
