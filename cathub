@@ -884,7 +884,7 @@ do
 	local FILE = "WindowUI_Save.json"
 	local S = { data = {}, toggles = {}, rows = {}, used = {}, seq = 0, pending = false }
 	shared.WindowUI_save = S
-	S.jobKeys = { ["前置任务/获得saber"] = true, ["前置任务/二海前置"] = true, ["发育/发育"] = true, ["发育/打选中的Boss"] = true }
+	S.jobKeys = { ["一海任务/获得saber"] = true, ["一海任务/二海前置"] = true, ["发育/发育"] = true, ["发育/打选中的Boss"] = true }
 	S.canFile = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
 
 	if S.canFile then
@@ -1004,6 +1004,8 @@ end
 local function addToggle(page, text, default, callback)
 	local state = default
 	local saveKey = shared.WindowUI_save.makeKey(page, text)
+	shared.WindowUI_toggleStates = shared.WindowUI_toggleStates or {}
+	shared.WindowUI_toggleStates[saveKey] = state -- current ON/OFF of every toggle, by save key (e.g. "发育/发育")
 	local b = Instance.new("TextButton")
 	b.Size = UDim2.new(1, 0, 0, 36)
 	b.BackgroundColor3 = INACTIVE_COLOR
@@ -1035,6 +1037,7 @@ local function addToggle(page, text, default, callback)
 				warn("[WindowUI] toggle error (" .. text .. "): " .. tostring(err))
 			end
 		end
+		shared.WindowUI_toggleStates[saveKey] = state
 		-- save: what the user clicked, plus the job switches turning themselves off
 		local S = shared.WindowUI_save
 		if state == newState and (byUser or (not state and S.jobKeys[saveKey])) then
@@ -1054,7 +1057,17 @@ end
 local noticePage = makePage("公告")    -- very top tab
 local mainPage = makePage("发育设置")   -- new page, on top
 local farmPage = makePage("发育")        -- right under 发育设置
-local prePage = makePage("前置任务")      -- right under 发育
+-- sea of this game id: 1 = 2753915549 / 85211729168715, 2 = 4442272183 / 79091703265657, 3 = 7449423635 / 100117331123089
+do
+	local SEA_BY_ID = {
+		[2753915549] = 1, [85211729168715] = 1,
+		[4442272183] = 2, [79091703265657] = 2,
+		[7449423635] = 3, [100117331123089] = 3,
+	}
+	shared.WindowUI_sea = SEA_BY_ID[game.PlaceId] or SEA_BY_ID[game.GameId] or 1
+	shared.WindowUI_seaPageName = ({ "一海任务", "二海任务", "三海任务" })[shared.WindowUI_sea]
+end
+local prePage = makePage(shared.WindowUI_seaPageName) -- right under 发育: 一海任务 / 二海任务 / 三海任务, depending on the game id
 local playerPage = makePage("玩家")      -- the old main page (speed buttons)
 local espPage = makePage("透视")         -- between 玩家 and 设置
 local settingsPage = makePage("设置")
@@ -1101,6 +1114,7 @@ local FARM_GAME_IDS = {
 	[4442272183] = true,
 	[79091703265657] = true,
 	[85211729168715] = true,
+	[100117331123089] = true,
 }
 local isFarmGame = FARM_GAME_IDS[game.PlaceId] == true or FARM_GAME_IDS[game.GameId] == true
 addTab("公告", noticePage)
@@ -1109,7 +1123,7 @@ if isFarmGame then
 	addTab("商店", shared.WindowUI_shopPage)
 	addTab("发育设置", mainPage)
 	addTab("发育", farmPage)
-	addTab("前置任务", prePage)
+	addTab(shared.WindowUI_seaPageName, prePage)
 	-- 水果 page (right above 玩家) only exists in the same games as 发育 (kept in shared: the main chunk is near the 200 locals limit)
 	shared.WindowUI_fruitPage = makePage("水果")
 	addTab("水果", shared.WindowUI_fruitPage)
@@ -1122,7 +1136,7 @@ if isFarmGame then -- webhook tab: same game ids as 发育, no account name need
 end
 addTab("设置", settingsPage)
 
--- ===== 前置任务 page =====
+-- ===== 一海任务 page =====
 -- (二海前置 toggle is created right under 获得saber, because it needs the mover and the helpers there)
 
 -- ===== 发育设置 page: add your buttons to mainPage here =====
@@ -3515,6 +3529,48 @@ do
 		FASTATTACK_PLAYERS = state
 		if state then ensureAttackLoop() end
 	end)
+
+	-- 自动开启aura (Buso Haki, from "Auto Turn On Buso"): once this switch is on, the aura is only turned on
+	-- while one of the 发育 functions (发育 / 打选中的Boss) or the 一海任务 jobs (获得saber / 二海前置) is running
+	local auraToken = 0
+	local JOB_KEYS = { "发育/发育", "发育/打选中的Boss", "一海任务/获得saber", "一海任务/二海前置" }
+	local function anyJobOn()
+		local st = shared.WindowUI_toggleStates or {}
+		for _, k in ipairs(JOB_KEYS) do
+			if st[k] then return true end
+		end
+		return false
+	end
+	addToggle(mainPage, "自动开启aura", false, function(state)
+		auraToken += 1
+		if not state then return end
+		local myToken = auraToken
+		task.spawn(function()
+			while myToken == auraToken do
+				pcall(function()
+					if not anyJobOn() then return end -- no job running: leave the aura alone
+					local char = player.Character
+					if not char then return end
+					-- aura is on when the character has the HasBuso marker or a _BusoLayer... part
+					local hasAura = char:FindFirstChild("HasBuso")
+					if not hasAura then
+						for _, c in ipairs(char:GetChildren()) do
+							if string.match(c.Name, "_BusoLayer1") then hasAura = c break end
+						end
+					end
+					if not hasAura then
+						local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+						local commF = remotes and remotes:FindFirstChild("CommF_")
+						if commF then
+							commF:InvokeServer("Buso")
+							task.wait(2) -- give the aura time to show up before checking again
+						end
+					end
+				end)
+				task.wait(1)
+			end
+		end)
+	end)
 end
 
 -- ===== bring npc (BringMobs logic from script_lua, plus a status report) =====
@@ -4343,6 +4399,120 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		},
 	}
 
+	-- ===== 二海任务 (sea 2, level 700+) =====
+	-- 任务直接通过 remote 接 (StartQuest)，所以不需要任务NPC的坐标；怪物按名字找 (huntStageMob)，所以也不需要刷怪点
+	local SecondSeaMobs = {
+		{Level = 700,  NPC = "Area 1 Quest Giver",     QuestName = "Area1Quest",        QuestIndex = 1, Mob = "Raider"},
+		{Level = 725,  NPC = "Area 1 Quest Giver",     QuestName = "Area1Quest",        QuestIndex = 2, Mob = "Mercenary"},
+		{Level = 775,  NPC = "Area 2 Quest Giver",     QuestName = "Area2Quest",        QuestIndex = 1, Mob = "Swan Pirate"},
+		{Level = 800,  NPC = "Area 2 Quest Giver",     QuestName = "Area2Quest",        QuestIndex = 2, Mob = "Factory Staff"},
+		{Level = 875,  NPC = "Marine Quest Giver",     QuestName = "MarineQuest3",      QuestIndex = 1, Mob = "Marine Lieutenant"},
+		{Level = 900,  NPC = "Marine Quest Giver",     QuestName = "MarineQuest3",      QuestIndex = 2, Mob = "Marine Captain"},
+		{Level = 950,  NPC = "Graveyard Quest Giver",  QuestName = "ZombieQuest",       QuestIndex = 1, Mob = "Zombie"},
+		{Level = 975,  NPC = "Graveyard Quest Giver",  QuestName = "ZombieQuest",       QuestIndex = 2, Mob = "Vampire"},
+		{Level = 1000, NPC = "Snow Quest Giver",       QuestName = "SnowMountainQuest", QuestIndex = 1, Mob = "Snow Trooper"},
+		{Level = 1050, NPC = "Snow Quest Giver",       QuestName = "SnowMountainQuest", QuestIndex = 2, Mob = "Winter Warrior"},
+		{Level = 1100, NPC = "Ice Quest Giver",        QuestName = "IceSideQuest",      QuestIndex = 1, Mob = "Lab Subordinate"},
+		{Level = 1125, NPC = "Ice Quest Giver",        QuestName = "IceSideQuest",      QuestIndex = 2, Mob = "Horned Warrior"},
+		{Level = 1175, NPC = "Fire Quest Giver",       QuestName = "FireSideQuest",     QuestIndex = 1, Mob = "Magma Ninja"},
+		{Level = 1200, NPC = "Fire Quest Giver",       QuestName = "FireSideQuest",     QuestIndex = 2, Mob = "Lava Pirate"},
+		{Level = 1250, NPC = "Rear Crew Quest Giver",  QuestName = "ShipQuest1",        QuestIndex = 1, Mob = "Ship Deckhand"},
+		{Level = 1275, NPC = "Rear Crew Quest Giver",  QuestName = "ShipQuest1",        QuestIndex = 2, Mob = "Ship Engineer"},
+		{Level = 1300, NPC = "Front Crew Quest Giver", QuestName = "ShipQuest2",        QuestIndex = 1, Mob = "Ship Steward"},
+		{Level = 1325, NPC = "Front Crew Quest Giver", QuestName = "ShipQuest2",        QuestIndex = 2, Mob = "Ship Officer"},
+		{Level = 1350, NPC = "Frost Quest Giver",      QuestName = "FrostQuest",        QuestIndex = 1, Mob = "Arctic Warrior"},
+		{Level = 1375, NPC = "Frost Quest Giver",      QuestName = "FrostQuest",        QuestIndex = 2, Mob = "Snow Lurker"},
+		{Level = 1425, NPC = "Forgotten Quest Giver",  QuestName = "ForgottenQuest",    QuestIndex = 1, Mob = "Sea Soldier"},
+		{Level = 1450, NPC = "Forgotten Quest Giver",  QuestName = "ForgottenQuest",    QuestIndex = 2, Mob = "Water Fighter"}
+	}
+
+	-- turn the table above into stages (same shape as STAGES); they are only used in the 二海
+	local SECOND_SEA_STAGES = {}
+	for _, e in ipairs(SecondSeaMobs) do
+		table.insert(SECOND_SEA_STAGES, {
+			minLevel = e.Level,
+			questName = e.QuestName,
+			questIndex = e.QuestIndex,
+			keyword = string.lower(e.Mob), -- the quest text says e.g. "Defeat 5 Raiders (0/5)"
+			mobName = e.Mob,
+			npcName = e.NPC,
+		})
+	end
+
+	-- ===== 三海任务 (sea 3, level 1500+) =====
+	local ThirdSeaQuests = {
+		-- Port Town
+		{Level = 1500, Island = "Port Town", NPC = "Pirate Port Quest Giver", QuestName = "PiratePortQuest", QuestIndex = 1, Monster = "Pirate Millionaire"},
+		{Level = 1525, Island = "Port Town", NPC = "Pirate Port Quest Giver", QuestName = "PiratePortQuest", QuestIndex = 2, Monster = "Pistol Billionaire"},
+		-- Hydra Island
+		{Level = 1575, Island = "Hydra Island", NPC = "Dragon Crew Quest Giver", QuestName = "DragonCrewQuest", QuestIndex = 1, Monster = "Dragon Crew Warrior"},
+		{Level = 1600, Island = "Hydra Island", NPC = "Dragon Crew Quest Giver", QuestName = "DragonCrewQuest", QuestIndex = 2, Monster = "Dragon Crew Archer"},
+		{Level = 1625, Island = "Hydra Island", NPC = "Hydra Town Quest Giver", QuestName = "VenomCrewQuest", QuestIndex = 1, Monster = "Hydra Enforcer"},
+		{Level = 1650, Island = "Hydra Island", NPC = "Hydra Town Quest Giver", QuestName = "VenomCrewQuest", QuestIndex = 2, Monster = "Venomous Assailant"},
+		-- Great Tree
+		{Level = 1700, Island = "Great Tree", NPC = "Marine Tree Quest Giver", QuestName = "MarineTreeIsland", QuestIndex = 1, Monster = "Marine Commodore"},
+		{Level = 1725, Island = "Great Tree", NPC = "Marine Tree Quest Giver", QuestName = "MarineTreeIsland", QuestIndex = 2, Monster = "Marine Rear Admiral"},
+		-- Floating Turtle
+		{Level = 1775, Island = "Floating Turtle", NPC = "Turtle Adventure Quest Giver", QuestName = "DeepForestIsland3", QuestIndex = 1, Monster = "Fishman Raider"},
+		{Level = 1800, Island = "Floating Turtle", NPC = "Turtle Adventure Quest Giver", QuestName = "DeepForestIsland3", QuestIndex = 2, Monster = "Fishman Captain"},
+		{Level = 1825, Island = "Floating Turtle", NPC = "Deep Forest Quest Giver", QuestName = "DeepForestIsland", QuestIndex = 1, Monster = "Forest Pirate"},
+		{Level = 1850, Island = "Floating Turtle", NPC = "Deep Forest Quest Giver", QuestName = "DeepForestIsland", QuestIndex = 2, Monster = "Mythological Pirate"},
+		{Level = 1900, Island = "Floating Turtle", NPC = "Deep Forest Area 2 Quest Giver", QuestName = "DeepForestIsland2", QuestIndex = 1, Monster = "Jungle Pirate"},
+		{Level = 1925, Island = "Floating Turtle", NPC = "Deep Forest Area 2 Quest Giver", QuestName = "DeepForestIsland2", QuestIndex = 2, Monster = "Musketeer Pirate"},
+		-- Haunted Castle
+		{Level = 1975, Island = "Haunted Castle", NPC = "Haunted Castle Quest Giver 1", QuestName = "HauntedQuest1", QuestIndex = 1, Monster = "Reborn Skeleton"},
+		{Level = 2000, Island = "Haunted Castle", NPC = "Haunted Castle Quest Giver 1", QuestName = "HauntedQuest1", QuestIndex = 2, Monster = "Living Zombie"},
+		{Level = 2025, Island = "Haunted Castle", NPC = "Haunted Castle Quest Giver 2", QuestName = "HauntedQuest2", QuestIndex = 1, Monster = "Demonic Soul"},
+		{Level = 2050, Island = "Haunted Castle", NPC = "Haunted Castle Quest Giver 2", QuestName = "HauntedQuest2", QuestIndex = 2, Monster = "Posessed Mummy"},
+		-- Sea of Treats
+		{Level = 2075, Island = "Sea of Treats", NPC = "Peanut Quest Giver", QuestName = "NutsIslandQuest", QuestIndex = 1, Monster = "Peanut Scout"},
+		{Level = 2100, Island = "Sea of Treats", NPC = "Peanut Quest Giver", QuestName = "NutsIslandQuest", QuestIndex = 2, Monster = "Peanut President"},
+		{Level = 2125, Island = "Sea of Treats", NPC = "Ice Cream Quest Giver", QuestName = "IceCreamIslandQuest", QuestIndex = 1, Monster = "Ice Cream Chef"},
+		{Level = 2150, Island = "Sea of Treats", NPC = "Ice Cream Quest Giver", QuestName = "IceCreamIslandQuest", QuestIndex = 2, Monster = "Ice Cream Commander"},
+		{Level = 2200, Island = "Sea of Treats", NPC = "Cake Quest Giver 1", QuestName = "CakeQuest1", QuestIndex = 1, Monster = "Cookie Crafter"},
+		{Level = 2225, Island = "Sea of Treats", NPC = "Cake Quest Giver 1", QuestName = "CakeQuest1", QuestIndex = 2, Monster = "Cake Guard"},
+		{Level = 2250, Island = "Sea of Treats", NPC = "Cake Quest Giver 2", QuestName = "CakeQuest2", QuestIndex = 1, Monster = "Baking Staff"},
+		{Level = 2275, Island = "Sea of Treats", NPC = "Cake Quest Giver 2", QuestName = "CakeQuest2", QuestIndex = 2, Monster = "Head Baker"},
+		{Level = 2300, Island = "Sea of Treats", NPC = "Chocolate Quest Giver 1", QuestName = "ChocQuest1", QuestIndex = 1, Monster = "Cocoa Warrior"},
+		{Level = 2325, Island = "Sea of Treats", NPC = "Chocolate Quest Giver 1", QuestName = "ChocQuest1", QuestIndex = 2, Monster = "Chocolate Bar Battler"},
+		{Level = 2350, Island = "Sea of Treats", NPC = "Chocolate Quest Giver 2", QuestName = "ChocQuest2", QuestIndex = 1, Monster = "Sweet Thief"},
+		{Level = 2375, Island = "Sea of Treats", NPC = "Chocolate Quest Giver 2", QuestName = "ChocQuest2", QuestIndex = 2, Monster = "Candy Rebel"},
+		{Level = 2400, Island = "Sea of Treats", NPC = "Candy Cane Quest Giver", QuestName = "CandyQuest1", QuestIndex = 1, Monster = "Candy Pirate"},
+		{Level = 2425, Island = "Sea of Treats", NPC = "Candy Cane Quest Giver", QuestName = "CandyQuest1", QuestIndex = 2, Monster = "Snow Demon"},
+		-- Tiki Outpost
+		{Level = 2450, Island = "Tiki Outpost", NPC = "Tiki Quest Giver 1", QuestName = "TikiQuest1", QuestIndex = 1, Monster = "Isle Outlaw"},
+		{Level = 2475, Island = "Tiki Outpost", NPC = "Tiki Quest Giver 1", QuestName = "TikiQuest1", QuestIndex = 2, Monster = "Island Boy"},
+		{Level = 2500, Island = "Tiki Outpost", NPC = "Tiki Quest Giver 2", QuestName = "TikiQuest2", QuestIndex = 1, Monster = "Sun-kissed Warrior"},
+		{Level = 2525, Island = "Tiki Outpost", NPC = "Tiki Quest Giver 2", QuestName = "TikiQuest2", QuestIndex = 2, Monster = "Isle Champion"},
+		{Level = 2550, Island = "Tiki Outpost", NPC = "Tiki Quest Giver 3", QuestName = "TikiQuest3", QuestIndex = 1, Monster = "Serpent Hunter"},
+		{Level = 2575, Island = "Tiki Outpost", NPC = "Tiki Quest Giver 3", QuestName = "TikiQuest3", QuestIndex = 2, Monster = "Skull Slayer"},
+		-- Submerged Island
+		{Level = 2600, Island = "Submerged Island", NPC = "Submerged Quest Giver 1", QuestName = "SubmergedQuest1", QuestIndex = 1, Monster = "Reef Bandit"},
+		{Level = 2625, Island = "Submerged Island", NPC = "Submerged Quest Giver 1", QuestName = "SubmergedQuest1", QuestIndex = 2, Monster = "Coral Pirate"},
+		{Level = 2650, Island = "Submerged Island", NPC = "Submerged Quest Giver 2", QuestName = "SubmergedQuest2", QuestIndex = 1, Monster = "Sea Chanter"},
+		{Level = 2675, Island = "Submerged Island", NPC = "Submerged Quest Giver 2", QuestName = "SubmergedQuest2", QuestIndex = 2, Monster = "Ocean Prophet"},
+		{Level = 2700, Island = "Submerged Island", NPC = "Submerged Quest Giver 3", QuestName = "SubmergedQuest3", QuestIndex = 1, Monster = "High Disciple"},
+		{Level = 2725, Island = "Submerged Island", NPC = "Submerged Quest Giver 3", QuestName = "SubmergedQuest3", QuestIndex = 2, Monster = "Grand Devotee"},
+	}
+
+	local THIRD_SEA_STAGES = {}
+	for _, e in ipairs(ThirdSeaQuests) do
+		table.insert(THIRD_SEA_STAGES, {
+			minLevel = e.Level,
+			questName = e.QuestName,
+			questIndex = e.QuestIndex,
+			keyword = string.lower(e.Monster),
+			mobName = e.Monster,
+			npcName = e.NPC,
+		})
+	end
+
+	-- 一海: 等级大于 625 就一直刷 625 级的任务，不去用上面二海的任务
+	local SEA1_CAP_LEVEL = 625
+
+	-- 二海: 等级大于 1450 就一直刷 1450 级的任务 (最多刷到 1450 级任务)
+	local SEA2_CAP_LEVEL = 1450
+
 	local farmToken = 0
 	local mover = { target = nil, arrived = false }
 	shared.WindowUI_mover = mover -- 捡水果 uses it: while a fruit is being picked the mover stands still
@@ -4354,13 +4524,39 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		return lv and tonumber(lv.Value) or nil
 	end
 
-	local function pickStage()
-		local level = getLevel() or 1
-		local best = STAGES[1]
-		for _, st in ipairs(STAGES) do
+	-- 一海 (2753915549 / 85211729168715): the STAGES list, but above SEA1_CAP_LEVEL (625) it stays on the 625 quest
+	-- 二海 (4442272183 / 79091703265657): the SECOND_SEA_STAGES list (level 700+)
+	local function isSecondSea()
+		return game.PlaceId == 4442272183 or game.PlaceId == 79091703265657
+			or game.GameId == 4442272183 or game.GameId == 79091703265657
+			or shared.WindowUI_sea == 2
+	end
+
+	local function isThirdSea()
+		return game.PlaceId == 7449423635 or game.PlaceId == 100117331123089
+			or game.GameId == 7449423635 or game.GameId == 100117331123089
+			or shared.WindowUI_sea == 3
+	end
+
+	local function pickFrom(list, level)
+		local best = list[1]
+		for _, st in ipairs(list) do
 			if level >= st.minLevel then best = st end
 		end
 		return best
+	end
+
+	local function pickStage()
+		local level = getLevel() or 1
+		if isThirdSea() then
+			return pickFrom(THIRD_SEA_STAGES, level)
+		end
+		if isSecondSea() then
+			if level > SEA2_CAP_LEVEL then level = SEA2_CAP_LEVEL end -- 二海 over 1450: stays on the 1450 quest
+			return pickFrom(SECOND_SEA_STAGES, level)
+		end
+		if level > SEA1_CAP_LEVEL then level = SEA1_CAP_LEVEL end -- 一海 over 625: the 625 quest
+		return pickFrom(STAGES, level)
 	end
 
 	local function holdAt(root, pos)
@@ -4565,7 +4761,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		end)
 	end
 
-	-- ===== 获得saber (前置任务 page): walks the whole saber route step by step =====
+	-- ===== 获得saber (一海任务 page): walks the whole saber route step by step =====
 	local setSaberSwitch
 	local saberToken = 0
 
@@ -4944,16 +5140,13 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 						remoteDone = ok
 					end
 				end
-				if step.interact and not remoteDone then
+				if step.interact and (not remoteDone or step.interactAlso) then
 					task.wait(0.4)
 					local n = interactNearby(step.radius or 25, step.nearest, step.npc)
 					if n == 0 and step.npc then
 						-- the named NPC was not found: fall back to the closest prompt like before
 						warn("[WindowUI] step " .. i .. ": no prompt found for NPC '" .. step.npc .. "', pressing the closest one instead")
 						n = interactNearby(step.radius or 25, true)
-					end
-					if n == 0 then
-						showToast(tag .. ": 第 " .. i .. " 步附近没按到提示，看控制台")
 					end
 				end
 				if step.talk then
@@ -5018,6 +5211,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		return true
 	end
 
+	if shared.WindowUI_sea == 1 then -- 获得saber and 二海前置 only exist on the 一海任务 page
 	local saberBtn
 	saberBtn, setSaberSwitch = addToggle(prePage, "获得saber", false, function(state)
 		saberToken += 1
@@ -5053,13 +5247,13 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 	end)
 	saberBtn.LayoutOrder = 1 -- keep it above 二海前置
 
-	-- ===== 二海前置 (前置任务 page) =====
+	-- ===== 二海前置 (一海任务 page) =====
 	do
-		local SEA1_PLACE = 2753915549
+		local SEA1_PLACES = { [2753915549] = true, [85211729168715] = true }
 		local sea2Token = 0
 		local sea2Btn, setSea2
 		local SEA2_STEPS = {
-			{ pos = Vector3.new(4875.81, 10.62, 719.20), interact = true, radius = 40, nearest = true, wait = 1 }, -- talk to the cflame npc, take the quest
+			{ pos = Vector3.new(4875.81, 10.62, 719.20), remote = { "DressrosaQuestProgress", "Detective" }, interact = true, interactAlso = true, radius = 40, nearest = true, wait = 1 }, -- go to the cflame npc, take the quest through the remote like 发育 (CommF_:InvokeServer); the prompt is also pressed as a backup
 			{ pos = Vector3.new(1291.34, 23.65, -1359.42), face = { 0.00, 46.05, -0.00 }, key = true, clicks = 1, wait = 1 }, -- hold the Key from the backpack, click, wait 1 s
 			{ boss = "Ice Admiral", dodgeXOffset = DODGE_X, dodgeZOffset = DODGE_Z }, -- fight Ice Admiral until it dies
 			{ pos = Vector3.new(-1133.93, 9.78, 1718.48), toast = "已解锁二海" },
@@ -5074,7 +5268,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 				return
 			end
 			-- check 2: already in the second sea (or later) = second sea unlocked
-			if game.PlaceId ~= SEA1_PLACE then
+			if not SEA1_PLACES[game.PlaceId] then
 				showToast("已解锁二海")
 				task.defer(function() setSea2(false) end)
 				return
@@ -5098,6 +5292,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		sea2Btn.LayoutOrder = 2
 		mover.setSea2 = setSea2
 	end
+	end -- (end of the sea 1 only part)
 
 	local _, setFarmSwitch = addToggle(farmPage, "发育", false, function(state)
 		farmToken += 1
@@ -5168,6 +5363,42 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			return best(workspace:FindFirstChild("Enemies")) or best(game:GetService("ReplicatedStorage"))
 		end
 
+		-- stages without farm points (the 二海 ones): where to wait when no such npc is loaded yet.
+		-- 1) the npc's spawn part in workspace._WorldOrigin.EnemySpawns (name contains the mob name)
+		-- 2) the quest NPC (workspace.NPCs / ReplicatedStorage.NPCs, name = st.npcName)
+		local function findAreaPos(st)
+			local c = player.Character
+			local me = c and c:FindFirstChild("HumanoidRootPart")
+			local wanted = normName(st.mobName)
+			local best, bestDist
+			local origin = workspace:FindFirstChild("_WorldOrigin")
+			local spawns = origin and origin:FindFirstChild("EnemySpawns")
+			if spawns then
+				for _, v in ipairs(spawns:GetChildren()) do
+					if string.find(normName(v.Name), wanted, 1, true) then
+						local pos
+						if v:IsA("BasePart") then pos = v.Position
+						elseif v:IsA("Model") then pos = v:GetPivot().Position end
+						if pos then
+							local d = me and (pos - me.Position).Magnitude or 0
+							if not bestDist or d < bestDist then best, bestDist = pos, d end
+						end
+					end
+				end
+			end
+			if best then return best + Vector3.new(0, STAGE2_EXTRA_HEIGHT, 0) end
+			if st.npcName then
+				for _, folder in ipairs({ workspace:FindFirstChild("NPCs"), ReplicatedStorage:FindFirstChild("NPCs") }) do
+					local npc = folder and folder:FindFirstChild(st.npcName)
+					if npc then
+						local okP, pos = pcall(function() return npc:GetPivot().Position end)
+						if okP and pos then return pos + Vector3.new(0, STAGE2_EXTRA_HEIGHT, 0) end
+					end
+				end
+			end
+			return nil
+		end
+
 		local function huntStageMob(st, abortFn)
 			local current
 			-- bring npc only brings the npc of this quest, nothing else that is near
@@ -5194,11 +5425,14 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 					local ty = r.Position.Y + MOB_HEIGHT
 					if floorY and ty < floorY then ty = floorY end
 					mover.target = Vector3.new(r.Position.X, ty, r.Position.Z)
-				elseif not waitingAtSpawn and st.points and st.points[1] then
-					-- none alive right now: wait at the first farm point of this stage, keep looking
-					waitingAtSpawn = true
-					mover.target = st.points[1]
-					mover.arrived = false
+				elseif not waitingAtSpawn then
+					-- none alive right now: wait at the first farm point of this stage (or its spawn / quest NPC), keep looking
+					local waitPos = (st.points and st.points[1]) or findAreaPos(st)
+					if waitPos then
+						waitingAtSpawn = true
+						mover.target = waitPos
+						mover.arrived = false
+					end
 				end
 				if (current and r) or waitingAtSpawn then assigned = true end
 				if current and r and mover.arrived and not floorY then
