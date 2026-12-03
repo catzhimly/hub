@@ -1127,6 +1127,9 @@ if isFarmGame then
 	-- 水果 page (right above 玩家) only exists in the same games as 发育 (kept in shared: the main chunk is near the 200 locals limit)
 	shared.WindowUI_fruitPage = makePage("水果")
 	addTab("水果", shared.WindowUI_fruitPage)
+	-- 宝箱 page (right under 水果): 捡宝箱
+	shared.WindowUI_chestPage = makePage("宝箱")
+	addTab("宝箱", shared.WindowUI_chestPage)
 end
 addTab("玩家", playerPage)
 addTab("透视", espPage)
@@ -4313,9 +4316,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			questIndex = 1,
 			keyword = "guard",
 			mobName = "God's Guard",
-			preSteps = { -- go here first (the Underwater City exit point; only when you are far from the quest NPC): wait 2 s, then the quest place
-				{ pos = Vector3.new(61170.0469, -2, 1952.83398), wait = 2 }, -- leaving Underwater City: go to this exit point first (do not fly straight out)
-			},
+			-- (leaving Underwater City through the exit point 61170.0469, -2, 1952.83398 is done by leaveUnderwaterCity in goToQuest)
 			points = { -- height of each point + 15.74
 				stage2Point(-4181.55, 1087.2, -278.51),
 				stage2Point(-4082.0, 1087.2, -415.09),
@@ -4569,28 +4570,76 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 	-- one mover: flies to mover.target at FARM_SPEED, then holds the position there
 	-- noclip goes on by itself while the mover has a target (and off again after, if the mover turned it on)
 	local autoNoclip = false
+
+	-- Underwater City exit (applies to EVERY feature that uses the mover):
+	-- when you are inside the city and the destination is outside it, fly to the exit point first,
+	-- wait CITY_EXIT_WAIT seconds there, and only then fly to the real destination.
+	local CITY_EXIT_POS = Vector3.new(61170.0469, -2, 1952.83398)
+	local CITY_EXIT_WAIT = 2
+	local function posInCity(pos)
+		return pos ~= nil and pos.X > 58000 and pos.X < 64000 and pos.Z > 0 and pos.Z < 3500
+	end
+	local exitPhase = nil      -- nil = not exiting, "fly" = flying to the exit, "wait" = waiting there
+	local exitWaitUntil = 0
+
 	RunService.Heartbeat:Connect(function(dt)
-		if shared.WindowUI_fruitBusy then return end -- 捡水果 first, then back to 发育
-		local target = mover.dodgeTarget or mover.target -- 躲避技能 overrides the normal target while it dodges
-		if target then
-			shared.WindowUI_flyWater.acquire("mover") -- 水上行走 on before flying
-			if noclipConn == nil and setNoclipSwitch then
-				autoNoclip = true
-				setNoclipSwitch(true)
-			end
-		else
-			shared.WindowUI_flyWater.release("mover")
-			if autoNoclip then
-				autoNoclip = false
-				if setNoclipSwitch then setNoclipSwitch(false) end
+		if shared.WindowUI_fruitBusy or shared.WindowUI_chestBusy then return end -- 捡水果 / 捡宝箱 first, then back to 发育
+		local realTarget = mover.dodgeTarget or mover.target -- 躲避技能 overrides the normal target while it dodges
+		local target = realTarget
+		local exiting = false
+
+		-- Underwater City exit detour: nil -> "fly" (to the exit) -> "wait" (2 s) -> "done" (fly on to the destination)
+		do
+			local c0 = player.Character
+			local r0 = c0 and c0:FindFirstChild("HumanoidRootPart")
+			if not realTarget or not r0 then
+				exitPhase = nil -- no job / no character: reset
+			else
+				local inCity = posInCity(r0.Position)
+				if not inCity or posInCity(realTarget) then
+					exitPhase = nil -- outside the city, or the destination is inside it: no detour
+				elseif exitPhase == nil then
+					-- inside the city and heading out: start the detour
+					if (r0.Position - CITY_EXIT_POS).Magnitude > 30 then
+						exitPhase = "fly"
+					else
+						exitPhase = "wait"
+						exitWaitUntil = os.clock() + CITY_EXIT_WAIT
+					end
+				end
+				if exitPhase == "fly" then
+					target, exiting = CITY_EXIT_POS, true
+					if (r0.Position - CITY_EXIT_POS).Magnitude <= FARM_SPEED * dt + 0.5 then
+						exitPhase = "wait"
+						exitWaitUntil = os.clock() + CITY_EXIT_WAIT
+					end
+				elseif exitPhase == "wait" then
+					target, exiting = CITY_EXIT_POS, true
+					if os.clock() >= exitWaitUntil then
+						exitPhase, exiting, target = "done", false, realTarget
+					end
+				end
 			end
 		end
+
 		if not target then return end
 		local c = player.Character
 		local root = c and c:FindFirstChild("HumanoidRootPart")
 		local hum = c and c:FindFirstChildOfClass("Humanoid")
 		if not root or not hum or hum.Health <= 0 then return end
 
+		if exiting then
+			-- on the way to / waiting at the exit point: never report "arrived" for the real destination
+			local delta = target - root.Position
+			local step = FARM_SPEED * dt
+			if delta.Magnitude <= step then
+				holdAt(root, target)
+			else
+				holdAt(root, root.Position + delta.Unit * step)
+			end
+			mover.arrived = false
+			return
+		end
 		if mover.dodgeTarget or mover.arrived then
 			holdAt(root, target)
 			return
@@ -4610,7 +4659,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 	-- because the click goes where the camera points.
 	RunService:BindToRenderStep("WindowUI_face", Enum.RenderPriority.Camera.Value + 1, function()
 		local facing = mover.facing
-		if not facing or not mover.target or shared.WindowUI_fruitBusy then return end
+		if not facing or not mover.target or shared.WindowUI_fruitBusy or shared.WindowUI_chestBusy then return end
 		local c = player.Character
 		local root = c and c:FindFirstChild("HumanoidRootPart")
 		if not root then return end
@@ -5498,7 +5547,14 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		-- This function only travels to the farm area: stages with preSteps (375, 400, 450, 475) visit those places,
 		-- but only when you are far from the area (not after every quest)
 		local PRE_STEP_FAR = 1500
+		-- Underwater City exit: now handled for EVERY farm feature by the mover itself (see CITY_EXIT_POS near the
+		-- Heartbeat mover): leaving the city always goes to the exit point first and waits 2 s.
+		-- So this old per-stage version does nothing any more (it would only add a second 2 s wait).
+		local function leaveUnderwaterCity(st) end
+
 		local function goToQuest(st)
+			leaveUnderwaterCity(st) -- inside Underwater City and going somewhere else: out through the exit point first
+			if not alive() then return end
 			if st.preSteps then
 				local c = player.Character
 				local root = c and c:FindFirstChild("HumanoidRootPart")
@@ -6666,9 +6722,20 @@ if isFarmGame then
 		return best, bestDist
 	end
 
+	-- Underwater City exit (same rule as the 发育 mover): inside the city and the fruit is outside it ->
+	-- fly to the exit point first, wait 2 s there, then go to the fruit
+	local FRUIT_CITY_EXIT = Vector3.new(61170.0469, -2, 1952.83398)
+	local FRUIT_CITY_WAIT = 2
+	local function fruitPosInCity(pos)
+		return pos ~= nil and pos.X > 58000 and pos.X < 64000 and pos.Z > 0 and pos.Z < 3500
+	end
+	local fruitExitPhase = nil -- nil / "fly" / "wait" / "done"
+	local fruitExitUntil = 0
+
 	local jumpTimer = 0
 	RunService.RenderStepped:Connect(function(dt)
 		if not pickOn then
+			fruitExitPhase = nil
 			if moving then
 				moving = false
 				stopFlight()
@@ -6690,6 +6757,36 @@ if isFarmGame then
 			hum.PlatformStand = true
 			hum:ChangeState(Enum.HumanoidStateType.Physics)
 			setCharCollide(char, false)
+
+			-- Underwater City exit detour (before going to the fruit)
+			if not (fruitPosInCity(hrp.Position) and not fruitPosInCity(handle.Position)) then
+				fruitExitPhase = nil
+			elseif fruitExitPhase == nil then
+				if (hrp.Position - FRUIT_CITY_EXIT).Magnitude > 30 then
+					fruitExitPhase = "fly"
+				else
+					fruitExitPhase = "wait"
+					fruitExitUntil = os.clock() + FRUIT_CITY_WAIT
+				end
+			end
+			if fruitExitPhase == "fly" then
+				if not flightVel or flightVel.Parent ~= hrp then setupFlight(hrp) end
+				local toExit = FRUIT_CITY_EXIT - hrp.Position
+				if toExit.Magnitude <= FRUIT_FLY_SPEED * dt + 0.5 then
+					hrp.CFrame = CFrame.new(FRUIT_CITY_EXIT)
+					flightVel.VectorVelocity = Vector3.zero
+					fruitExitPhase = "wait"
+					fruitExitUntil = os.clock() + FRUIT_CITY_WAIT
+				else
+					flightVel.VectorVelocity = toExit.Unit * FRUIT_FLY_SPEED
+				end
+				return
+			elseif fruitExitPhase == "wait" then
+				if flightVel and flightVel.Parent == hrp then flightVel.VectorVelocity = Vector3.zero end
+				if os.clock() >= fruitExitUntil then fruitExitPhase = "done" end
+				return
+			end
+
 			if dist <= 8 then
 				hrp.CFrame = handle.CFrame + Vector3.new(0, 3, 0) -- touch it, the game picks it up
 				if flightVel then flightVel.VectorVelocity = Vector3.zero end
@@ -6725,6 +6822,7 @@ if isFarmGame then
 				moving = false -- no fruit left: stand up again and wait for the next one
 				stopFlight()
 			end
+			fruitExitPhase = nil
 			setFruitBusy(false) -- back to 发育
 		end
 	end)
@@ -6775,6 +6873,232 @@ if isFarmGame then
 		end)
 	end
 	refreshRarityBtn()
+end
+
+-- ===== 宝箱 page: 捡宝箱 (same idea as the Banana Cat Hub "Auto Chest"); only in the 发育 games =====
+-- Chests are the parts tagged "_ChestTagged" (CollectionService) that are not IsDisabled: go to the nearest one and
+-- touch it. A chest that is still there after 5 s next to it is ignored. When no chest is loaded, visit the spawn points
+-- in workspace._WorldOrigin.PlayerSpawns.Pirates (they stream the chests in); when all were visited the ignore marks reset.
+-- Leaving Underwater City: exit point first, wait 2 s, then on to the chest (same rule as 发育 / 捡水果).
+if isFarmGame then
+	(function()
+		local chestPage = shared.WindowUI_chestPage
+		if not chestPage then return end
+		local CollectionService = game:GetService("CollectionService")
+
+		local CHEST_SPEED = 190
+		local NEAR = 5            -- studs: close enough to touch
+		local STUCK_AFTER = 5     -- seconds next to a chest that does not go away -> ignore it
+		local SPAWN_NEAR = 100    -- studs: close enough to a spawn point for the chests to be loaded
+		local CITY_EXIT_POS = Vector3.new(61170.0469, -2, 1952.83398)
+		local CITY_EXIT_WAIT = 2
+		local function inCityPos(pos)
+			return pos ~= nil and pos.X > 58000 and pos.X < 64000 and pos.Z > 0 and pos.Z < 3500
+		end
+
+		local chestOn = false
+		local busy = false
+		local target = nil               -- { kind = "chest" | "spawn", obj = ... }
+		local nearSince = nil
+		local nextScan = 0
+		local nextCollide = 0
+		local exitPhase, exitUntil = nil, 0
+		local ignoredChests = setmetatable({}, { __mode = "k" })
+		local ignoredSpawns = setmetatable({}, { __mode = "k" })
+
+		local function setCollide(char, on)
+			for _, part in ipairs(char:GetDescendants()) do
+				if part:IsA("BasePart") then
+					if not on then
+						part.CanCollide = false
+					else
+						local n = part.Name
+						if n == "HumanoidRootPart" or n == "UpperTorso" or n == "LowerTorso" or n == "Head" then
+							part.CanCollide = true
+						end
+					end
+				end
+			end
+		end
+
+		-- busy = the 发育 mover stands still while a chest is being picked (it flies on from where you are afterwards)
+		local function setBusy(v)
+			if busy == v then return end
+			busy = v
+			shared.WindowUI_chestBusy = v or nil
+			local fw = shared.WindowUI_flyWater
+			if fw then
+				pcall(function()
+					if v then fw.acquire("chest") else fw.release("chest") end
+				end)
+			end
+			if not v then
+				if shared.WindowUI_mover then shared.WindowUI_mover.arrived = false end
+				local char = player.Character
+				if char then setCollide(char, true) end
+			end
+		end
+
+		local function chestValid(c)
+			return c and c.Parent and not c:GetAttribute("IsDisabled") and not ignoredChests[c]
+		end
+
+		local function nearestChest(hrp)
+			local best, bestDist = nil, math.huge
+			for _, c in ipairs(CollectionService:GetTagged("_ChestTagged")) do
+				if c:IsA("BasePart") and chestValid(c) then
+					local d = (c.Position - hrp.Position).Magnitude
+					if d < bestDist then best, bestDist = c, d end
+				end
+			end
+			return best
+		end
+
+		local function spawnList()
+			local origin = workspace:FindFirstChild("_WorldOrigin")
+			local spawns = origin and origin:FindFirstChild("PlayerSpawns")
+			local pirates = spawns and spawns:FindFirstChild("Pirates")
+			return pirates and pirates:GetChildren() or {}
+		end
+
+		local function nextSpawn()
+			for _, m in ipairs(spawnList()) do
+				if m:IsA("Model") and m:FindFirstChild("Part") and not ignoredSpawns[m] then
+					return m
+				end
+			end
+			return nil
+		end
+
+		local function targetValid(t)
+			if not t then return false end
+			if t.kind == "chest" then return chestValid(t.obj) end
+			return t.obj.Parent ~= nil and t.obj:FindFirstChild("Part") ~= nil and not ignoredSpawns[t.obj]
+		end
+
+		local function targetPos(t)
+			if t.kind == "chest" then return t.obj.Position end
+			return t.obj.Part.Position
+		end
+
+		local function reset()
+			target, nearSince, exitPhase = nil, nil, nil
+		end
+
+		RunService.Heartbeat:Connect(function(dt)
+			if not chestOn then
+				if busy then setBusy(false) end
+				return
+			end
+			local char = player.Character
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			if not hrp or not hum or hum.Health <= 0 then
+				if busy then setBusy(false) end
+				reset()
+				return
+			end
+			if shared.WindowUI_fruitBusy then return end -- 捡水果 has the higher priority
+			local now = os.clock()
+
+			-- pick the target: the nearest chest; no chest loaded -> the next spawn point
+			if target and not targetValid(target) then
+				target, nearSince = nil, nil
+			end
+			if (not target or target.kind == "spawn") and now >= nextScan then
+				nextScan = now + 0.3
+				local c = nearestChest(hrp)
+				if c then
+					target, nearSince = { kind = "chest", obj = c }, nil
+				elseif not target then
+					local sp = nextSpawn()
+					if sp then
+						target, nearSince = { kind = "spawn", obj = sp }, nil
+					else
+						ignoredSpawns = setmetatable({}, { __mode = "k" }) -- all visited: start again
+					end
+				end
+			end
+			if not target then
+				if busy then setBusy(false) end
+				return
+			end
+			setBusy(true)
+			if now >= nextCollide then
+				nextCollide = now + 0.5
+				setCollide(char, false) -- noclip while flying
+			end
+
+			local dest = targetPos(target)
+			local goal = dest
+			local step = CHEST_SPEED * dt
+
+			-- Underwater City exit: exit point first, wait there 2 s, then fly on to the chest
+			if not inCityPos(hrp.Position) or inCityPos(dest) then
+				exitPhase = nil
+			elseif exitPhase == nil then
+				if (hrp.Position - CITY_EXIT_POS).Magnitude > 30 then
+					exitPhase = "fly"
+				else
+					exitPhase = "wait"
+					exitUntil = now + CITY_EXIT_WAIT
+				end
+			end
+			if exitPhase == "fly" then
+				goal = CITY_EXIT_POS
+				if (hrp.Position - CITY_EXIT_POS).Magnitude <= step + 0.5 then
+					exitPhase = "wait"
+					exitUntil = now + CITY_EXIT_WAIT
+				end
+			elseif exitPhase == "wait" then
+				goal = CITY_EXIT_POS
+				if now >= exitUntil then
+					exitPhase = "done"
+					goal = dest
+				end
+			end
+			local exiting = exitPhase == "fly" or exitPhase == "wait"
+
+			-- fly (or hold) every frame, so gravity cannot pull you down
+			local rot = hrp.CFrame.Rotation
+			local delta = goal - hrp.Position
+			if delta.Magnitude <= step then
+				hrp.CFrame = CFrame.new(goal) * rot
+			else
+				hrp.CFrame = CFrame.new(hrp.Position + delta.Unit * step) * rot
+			end
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.AssemblyAngularVelocity = Vector3.zero
+
+			if exiting then return end
+
+			local d = (hrp.Position - dest).Magnitude
+			if target.kind == "chest" then
+				if d <= NEAR then
+					hum.Jump = true
+					nearSince = nearSince or now
+					if now - nearSince >= STUCK_AFTER then
+						ignoredChests[target.obj] = true -- still there after 5 s: skip it
+						target, nearSince = nil, nil
+					end
+				else
+					nearSince = nil
+				end
+			else
+				-- spawn point: close enough (or a chest has loaded) -> this one is done
+				if d <= SPAWN_NEAR or nearestChest(hrp) then
+					ignoredSpawns[target.obj] = true
+					target, nearSince = nil, nil
+				end
+			end
+		end)
+
+		addToggle(chestPage, "捡宝箱", false, function(state)
+			chestOn = state
+			reset()
+			if not state and busy then setBusy(false) end
+		end)
+	end)()
 end
 
 -- ===== look of the webhook page messages (the 发育 webhook tab): light-blue embed, name "小猫hub", cat picture, optional @ =====
