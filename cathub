@@ -1253,6 +1253,9 @@ if isFarmGame then
 	-- 宝箱 page (right under 水果): 捡宝箱
 	shared.WindowUI_chestPage = makePage("宝箱")
 	addTab("宝箱", shared.WindowUI_chestPage)
+	-- 换服 page (right under 宝箱): 换服来捡水果 / 捡水果 + 稀有度筛选
+	shared.WindowUI_hopPage = makePage("换服")
+	addTab("换服", shared.WindowUI_hopPage)
 end
 addTab("玩家", playerPage)
 addTab("透视", espPage)
@@ -6070,6 +6073,11 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 	for _, n in ipairs(BOSS_LIST) do BOSS_SET[string.lower(n)] = true end
 	shared.WindowUI_isBoss = function(n) return BOSS_SET[string.lower(tostring(n))] == true end -- used by the general 躲避技能
 
+	-- bosses that are not shown in the 选择Boss list: rip_indra does not exist in game id 2 (二海: 4442272183 / 79091703265657)
+	-- (kept in shared: the main chunk is near the 200 locals limit)
+	shared.WindowUI_hideBoss = {}
+	if shared.WindowUI_sea == 2 then shared.WindowUI_hideBoss["rip_indra"] = true end
+
 	local selectedBoss = nil -- the boss name that was picked
 	local bossToken = 0
 	local setBossSwitch
@@ -6085,7 +6093,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		table.insert(containers, game:GetService("ReplicatedStorage"))
 		for _, container in ipairs(containers) do
 			for _, m in ipairs(container:GetChildren()) do
-				if m:IsA("Model") and BOSS_SET[string.lower(m.Name)] and not seen[m.Name] and bossIsAlive(m) then
+				if m:IsA("Model") and BOSS_SET[string.lower(m.Name)] and not shared.WindowUI_hideBoss[string.lower(m.Name)] and not seen[m.Name] and bossIsAlive(m) then
 					seen[m.Name] = true
 					table.insert(result, { name = m.Name, model = m })
 				end
@@ -6093,7 +6101,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		end
 		-- bosses that the deep scan found somewhere else inside ReplicatedStorage
 		for name, m in pairs(deepBossCache) do
-			if not seen[name] and m.Parent and bossIsAlive(m) then
+			if not seen[name] and not shared.WindowUI_hideBoss[string.lower(name)] and m.Parent and bossIsAlive(m) then
 				seen[name] = true
 				table.insert(result, { name = name, model = m })
 			end
@@ -6596,7 +6604,7 @@ if isFarmGame then
 			"CODESLIDE",
 			"fruitconcepts",
 		}
-		addButton(page, "Redeem Code", function()
+		addButton(page, "兑换代码", function()
 			task.spawn(function()
 				local remotes = ReplicatedStorage:FindFirstChild("Remotes")
 				local redeem = remotes and remotes:FindFirstChild("Redeem")
@@ -6608,17 +6616,17 @@ if isFarmGame then
 				showToast("已尝试兑换全部代码")
 			end)
 		end)
-		addButton(page, "Teleport Old World", function() invoke("TravelMain") end)
-		addButton(page, "Teleport New World", function() invoke("TravelDressrosa") end)
-		addButton(page, "Teleport Third Sea", function() invoke("TravelZou") end)
-		addButton(page, "Buy Dual Flintlock", function() invoke("BuyItem", "Dual Flintlock") end)
-		addButton(page, "Reroll Race", function() invoke("BlackbeardReward", "Reroll", "2") end)
-		addButton(page, "Reset Stats", function()
+		addButton(page, "传送到一海", function() invoke("TravelMain") end)
+		addButton(page, "传送到二海", function() invoke("TravelDressrosa") end)
+		addButton(page, "传送到三海", function() invoke("TravelZou") end)
+		addButton(page, "购买双枪", function() invoke("BuyItem", "Dual Flintlock") end)
+		addButton(page, "重置种族", function() invoke("BlackbeardReward", "Reroll", "2") end)
+		addButton(page, "重置点数", function()
 			invoke("BlackbeardReward", "Refund", "1")
 			invoke("BlackbeardReward", "Refund", "2")
 		end)
-		addButton(page, "Buy Race Cyborg", function() invoke("CyborgTrainer", "Buy") end)
-		addButton(page, "Buy Race Ghoul", function()
+		addButton(page, "换成机器人种族", function() invoke("CyborgTrainer", "Buy") end)
+		addButton(page, "换成吸血鬼种族", function()
 			invoke("Ectoplasm", "BuyCheck", 4)
 			invoke("Ectoplasm", "Change", 4)
 		end)
@@ -6653,20 +6661,20 @@ if isFarmGame then
 		end
 
 		local FIGHTING = {
-			{ title = "Black Leg",       npc = "Dark Step Teacher",     buy = function() invoke("BuyBlackLeg") end },
-			{ title = "Fishman Karate",  npc = "Water Kung-fu Teacher", buy = function() invoke("BuyFishmanKarate") end },
-			{ title = "Electro",         npc = "Mad Scientist",         buy = function() invoke("BuyElectro") end },
-			{ title = "Dragon Breath",   npc = "Sabi",                  buy = function()
+			{ title = "黑脚",       npc = "Dark Step Teacher",     buy = function() invoke("BuyBlackLeg") end },
+			{ title = "鱼人空手道",  npc = "Water Kung-fu Teacher", buy = function() invoke("BuyFishmanKarate") end },
+			{ title = "电击",         npc = "Mad Scientist",         buy = function() invoke("BuyElectro") end },
+			{ title = "龙息",   npc = "Sabi",                  buy = function()
 				invoke("BlackbeardReward", "DragonClaw", "1")
 				invoke("BlackbeardReward", "DragonClaw", "2")
 			end },
-			{ title = "SuperHuman",      npc = "Martial Arts Master",   buy = function() invoke("BuySuperhuman") end },
-			{ title = "Death Step",      npc = "Phoeyu, the Reformed",  buy = function() invoke("BuyDeathStep") end },
-			{ title = "Sharkman Karate", npc = "Sharkman Teacher",      buy = function() invoke("BuySharkmanKarate") end },
-			{ title = "Electric Claw",   npc = "Previous Hero",         buy = function() invoke("BuyElectricClaw") end },
-			{ title = "Dragon Talon",    npc = "Uzoth",                 buy = function() invoke("BuyDragonTalon") end },
-			{ title = "God Human",       npc = "Ancient Monk",          buy = function() invoke("BuyGodhuman") end },
-			{ title = "Sanguine Art",    npc = "Shafi",                 buy = function() invoke("BuySanguineArt") end },
+			{ title = "超人",      npc = "Martial Arts Master",   buy = function() invoke("BuySuperhuman") end },
+			{ title = "死亡步",      npc = "Phoeyu, the Reformed",  buy = function() invoke("BuyDeathStep") end },
+			{ title = "鲨人空手道", npc = "Sharkman Teacher",      buy = function() invoke("BuySharkmanKarate") end },
+			{ title = "电爪",   npc = "Previous Hero",         buy = function() invoke("BuyElectricClaw") end },
+			{ title = "龙爪",    npc = "Uzoth",                 buy = function() invoke("BuyDragonTalon") end },
+			{ title = "神人",       npc = "Ancient Monk",          buy = function() invoke("BuyGodhuman") end },
+			{ title = "血拳",    npc = "Shafi",                 buy = function() invoke("BuySanguineArt") end },
 		}
 
 		local setters = {}   -- title -> switch setter
@@ -6724,10 +6732,10 @@ if isFarmGame then
 
 		-- ===== Abilities Shop =====
 		addLabel("技能商店")
-		addButton(page, "Skyjump [ $10,000 Beli ]", function() invoke("BuyHaki", "Geppo") end)
-		addButton(page, "Buso Haki [ $25,000 Beli ]", function() invoke("BuyHaki", "Buso") end)
-		addButton(page, "Observation haki [ $750,000 Beli ]", function() invoke("KenTalk", "Buy") end)
-		addButton(page, "Soru [ $100,000 Beli ]", function() invoke("BuyHaki", "Soru") end)
+		addButton(page, "空中跳跃 [ 10,000 贝利 ]", function() invoke("BuyHaki", "Geppo") end)
+		addButton(page, "武装色霸气 [ 25,000 贝利 ]", function() invoke("BuyHaki", "Buso") end)
+		addButton(page, "见闻色霸气 [ 750,000 贝利 ]", function() invoke("KenTalk", "Buy") end)
+		addButton(page, "剃 [ 100,000 贝利 ]", function() invoke("BuyHaki", "Soru") end)
 	end)()
 end
 
@@ -7071,7 +7079,11 @@ if isFarmGame then
 
 	-- 稀有度筛选: only the ticked rarities are picked up ("Unknown" = a fruit that could not be identified)
 	local pickRarity = { Mythical = true, Legendary = true, Rare = true, Uncommon = true, Common = true, Unknown = true }
+	-- 换服 page: its two switches (换服来捡水果 / 捡水果) also run this picker. The 稀有度筛选 (pickRarity) is the SAME one
+	-- for the 水果 page and the 换服 page: a change on one page shows on the other page too.
+	local hopPickSources = {} -- [switch name] = true while that switch wants fruits picked
 	local function fruitWanted(v)
+		if not (pickOn or next(hopPickSources) ~= nil) then return false end
 		local data = identifyFruit(v)
 		return pickRarity[data and data.Rarity or "Unknown"] == true
 	end
@@ -7112,7 +7124,7 @@ if isFarmGame then
 
 	local jumpTimer = 0
 	RunService.RenderStepped:Connect(function(dt)
-		if not pickOn then
+		if not (pickOn or next(hopPickSources) ~= nil) then
 			fruitExitPhase = nil
 			if moving then
 				moving = false
@@ -7215,42 +7227,68 @@ if isFarmGame then
 		end
 	end)
 
-	-- 稀有度筛选: a button that opens the list of rarities, each one a switch (all on at the start)
+	-- 稀有度筛选: a button that opens the list of rarities, each one a switch (all on at the start).
+	-- makeRarityUI is used for the 水果 page and for the 换服 page; the switches of both pages are kept in sync.
 	local RARITIES = {
 		{ "Mythical", "神话 Mythical" }, { "Legendary", "传说 Legendary" }, { "Rare", "稀有 Rare" },
 		{ "Uncommon", "罕见 Uncommon" }, { "Common", "普通 Common" }, { "Unknown", "未知 Unknown" },
 	}
-	local rarityList = Instance.new("Frame")
-	rarityList.Name = "水果稀有度"
-	rarityList.Size = UDim2.new(1, 0, 0, 0)
-	rarityList.AutomaticSize = Enum.AutomaticSize.Y
-	rarityList.BackgroundTransparency = 1
-	rarityList.Visible = false
-	local rarityLayout = Instance.new("UIListLayout")
-	rarityLayout.Padding = UDim.new(0, 6)
-	rarityLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	rarityLayout.Parent = rarityList
-	local rarityBtn
-	local function refreshRarityBtn()
-		local names = {}
-		for _, r in ipairs(RARITIES) do
-			if pickRarity[r[1]] then names[#names + 1] = r[2]:match("^(%S+)") end
+	local rarityUI = { setters = {}, refreshers = {} }
+	local function makeRarityUI(page, listName)
+		local rarityList = Instance.new("Frame")
+		rarityList.Name = listName
+		rarityList.Size = UDim2.new(1, 0, 0, 0)
+		rarityList.AutomaticSize = Enum.AutomaticSize.Y
+		rarityList.BackgroundTransparency = 1
+		rarityList.Visible = false
+		local rarityLayout = Instance.new("UIListLayout")
+		rarityLayout.Padding = UDim.new(0, 6)
+		rarityLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		rarityLayout.Parent = rarityList
+		local rarityBtn
+		local function refreshRarityBtn()
+			local names = {}
+			for _, r in ipairs(RARITIES) do
+				if pickRarity[r[1]] then names[#names + 1] = r[2]:match("^(%S+)") end
+			end
+			rarityBtn.Text = "稀有度筛选:  " .. (#names > 0 and table.concat(names, "、") or "未选择(不捡)") .. (rarityList.Visible and "  ▲" or "  ▼")
 		end
-		rarityBtn.Text = "稀有度筛选:  " .. (#names > 0 and table.concat(names, "、") or "未选择(不捡)") .. (rarityList.Visible and "  ▲" or "  ▼")
-	end
-	rarityBtn = addButton(fruitPage, "稀有度筛选", function()
-		rarityList.Visible = not rarityList.Visible
-		refreshRarityBtn()
-	end)
-	rarityList.Parent = fruitPage
-	rarityList.LayoutOrder = #fruitPage:GetChildren()
-	for _, r in ipairs(RARITIES) do
-		addToggle(rarityList, r[2], true, function(state)
-			pickRarity[r[1]] = state
+		rarityUI.refreshers[#rarityUI.refreshers + 1] = refreshRarityBtn
+		rarityBtn = addButton(page, "稀有度筛选", function()
+			rarityList.Visible = not rarityList.Visible
 			refreshRarityBtn()
 		end)
+		rarityList.Parent = page
+		rarityList.LayoutOrder = #page:GetChildren()
+		for _, r in ipairs(RARITIES) do
+			local _, setState = addToggle(rarityList, r[2], pickRarity[r[1]] == true, function(state)
+				pickRarity[r[1]] = state
+				for _, set in ipairs(rarityUI.setters[r[1]] or {}) do set(state, true) end -- the switch on the other page follows (and is saved)
+				for _, f in ipairs(rarityUI.refreshers) do f() end
+			end)
+			rarityUI.setters[r[1]] = rarityUI.setters[r[1]] or {}
+			table.insert(rarityUI.setters[r[1]], setState)
+		end
+		refreshRarityBtn()
 	end
-	refreshRarityBtn()
+	makeRarityUI(fruitPage, "水果稀有度")
+
+	-- used by the 换服 page
+	shared.WindowUI_fruitApi = {
+		makeRarityUI = makeRarityUI,
+		setPick = function(name, on) hopPickSources[name] = on and true or nil end,
+		-- is there a fruit of the ticked rarities lying in this server? (same filter as the picker: Y >= 0)
+		hasWanted = function()
+			for _, v in ipairs(collectWorldFruits()) do
+				local handle = v:FindFirstChild("Handle")
+				if handle and handle.Position.Y >= 0 then
+					local data = identifyFruit(v)
+					if pickRarity[data and data.Rarity or "Unknown"] == true then return true, v, (data and data.Name or v.Name) end
+				end
+			end
+			return false, nil, nil
+		end,
+	}
 end
 
 -- ===== 宝箱 page: 捡宝箱 (same idea as the Banana Cat Hub "Auto Chest"); only in the 发育 games =====
@@ -7475,6 +7513,273 @@ if isFarmGame then
 			chestOn = state
 			reset()
 			if not state and busy then setBusy(false) end
+		end)
+	end)()
+end
+
+-- ===== 换服 page: 换服来捡水果 / 捡水果 / 立即换服 (server hop = the way of the findfruit script) =====
+-- 换服来捡水果: no wanted fruit (ticked rarities) in the server for 10 s -> hop; a fruit shows up -> the 捡水果 engine
+-- picks it. findfruit's hop: the whole server list is fetched from ReplicatedStorage.__ServerBrowser (pages 1-100 at the
+-- same time, cached), a random server that was not visited yet is taken, then
+--   1) __ServerBrowser:InvokeServer("teleport", JobId)   2) TeleportAsync with ServerInstanceId   3) TeleportToPlaceInstance
+-- and every 3 s it checks whether we left; if not, the next server is tried (list refreshed / visited list reset when
+-- needed). Servers whose place id is not this game's place id are never used. The switch is saved like all the others and
+-- 自动重新注入 starts the script again in the new server.
+if isFarmGame then
+	(function()
+		local hopPage = shared.WindowUI_hopPage
+		local api = shared.WindowUI_fruitApi
+		if not hopPage or not api then
+			warn("[WindowUI] 换服 page: the 水果 page is not ready (fruit api missing)")
+			return
+		end
+		local HttpService = game:GetService("HttpService")
+		local ReplicatedStorage = game:GetService("ReplicatedStorage")
+		local TeleportService = game:GetService("TeleportService")
+		local PlaceId = game.PlaceId
+
+		local EMPTY_FOR = 10          -- seconds without a wanted fruit before hopping (findfruit HopDelayTime)
+		local HUNT_LIMIT = 60         -- seconds with the same fruit not picked (stuck) -> hop anyway
+		local HOP_FETCH_TIMEOUT = 20
+		local HOP_LIST_WAIT = 25
+		local HOP_TELEPORT_WAIT = 3
+		local HOP_RETRY_WAIT = 1
+		local TELEPORT_COOLDOWN = 1
+
+		local visitedServers = { [game.JobId] = true }
+		local cache = { List = nil, Fetching = false }
+		local lastTeleportTime = 0
+		local hopOn = false
+		local runId = 0
+
+		local function getBrowser()
+			return ReplicatedStorage:FindFirstChild("__ServerBrowser")
+		end
+
+		-- the server info (when the list gives one) must belong to this game's place id
+		local function samePlace(info)
+			if type(info) ~= "table" then return true end
+			for k, v in pairs(info) do
+				if type(k) == "string" and (string.lower(k):gsub("[_%s]", "")) == "placeid" then
+					local n = tonumber(v)
+					if n and n ~= PlaceId then return false end
+				end
+			end
+			return true
+		end
+
+		-- FetchServerList: all 100 pages of the server browser at the same time
+		local function fetchServerList(timeout)
+			local browser = getBrowser()
+			if not browser then return nil end
+			local servers, pending = {}, 0
+			for page = 1, 100 do
+				pending = pending + 1
+				task.delay(page * 0.02, function()
+					local ok, result = pcall(function() return browser:InvokeServer(page) end)
+					if not ok then
+						local tries = 0
+						repeat
+							task.wait(0.5)
+							tries = tries + 1
+							ok, result = pcall(function() return browser:InvokeServer(page) end)
+						until ok or tries >= 2
+					end
+					if ok and type(result) == "table" then
+						for job, info in pairs(result) do
+							if type(info) == "table" then
+								servers[tostring(job)] = { Region = tostring(info.Region or "Unknown"), Count = tonumber(info.Count) or 0, Info = info }
+							end
+						end
+					end
+					pending = pending - 1
+				end)
+			end
+			local deadline = tick() + (timeout or HOP_FETCH_TIMEOUT)
+			while pending > 0 and tick() < deadline do task.wait(0.1) end
+			return servers
+		end
+
+		-- no server browser in this game: the public server list of Roblox (for this place id)
+		local function fetchHttpList()
+			local servers = {}
+			local cursor = ""
+			for _ = 1, 5 do
+				local url = "https://games.roblox.com/v1/games/" .. PlaceId .. "/servers/Public?sortOrder=Asc&limit=100"
+				if cursor ~= "" then url = url .. "&cursor=" .. cursor end
+				local ok, body = pcall(function() return game:HttpGet(url) end)
+				if not ok or type(body) ~= "string" then break end
+				local ok2, data = pcall(function() return HttpService:JSONDecode(body) end)
+				if not ok2 or type(data) ~= "table" or type(data.data) ~= "table" then break end
+				for _, sv in ipairs(data.data) do
+					if tonumber(sv.playing) and tonumber(sv.maxPlayers) and sv.playing < sv.maxPlayers then
+						servers[tostring(sv.id)] = { Region = "Unknown", Count = tonumber(sv.playing) or 0, Info = sv }
+					end
+				end
+				if type(data.nextPageCursor) ~= "string" or data.nextPageCursor == "" then break end
+				cursor = data.nextPageCursor
+				task.wait(0.3)
+			end
+			return servers
+		end
+
+		-- GetServerList (cached)
+		local function getServerList(forceRefresh)
+			if forceRefresh then cache.List = nil end
+			if cache.List then return cache.List end
+			if cache.Fetching then
+				local deadline = tick() + HOP_LIST_WAIT
+				while cache.Fetching and tick() < deadline do task.wait(0.1) end
+				return cache.List
+			end
+			cache.Fetching = true
+			local ok, servers = pcall(fetchServerList, HOP_FETCH_TIMEOUT)
+			if not (ok and type(servers) == "table" and next(servers)) then
+				ok, servers = pcall(fetchHttpList)
+			end
+			cache.Fetching = false
+			if ok and type(servers) == "table" and next(servers) then
+				cache.List = servers
+			end
+			return cache.List
+		end
+
+		-- PickServer: a random server that was not visited yet, same place id
+		local function pickServer(servers)
+			if type(servers) ~= "table" then return nil end
+			local matches = {}
+			for job, entry in pairs(servers) do
+				if job ~= tostring(game.JobId) and not visitedServers[job] then
+					if samePlace(entry.Info) then
+						table.insert(matches, job)
+					else
+						visitedServers[job] = true -- another place id: take another link
+					end
+				end
+			end
+			if #matches == 0 then return nil end
+			return matches[math.random(1, #matches)]
+		end
+
+		-- DoTeleport: server browser, then TeleportAsync, then TeleportToPlaceInstance
+		local function doTeleport(jobId)
+			if not jobId or jobId == "" then return false end
+			visitedServers[jobId] = true
+			local browser = getBrowser()
+			if browser then
+				local success = pcall(function() browser:InvokeServer("teleport", jobId) end)
+				if success then return true end
+			end
+			local ok = pcall(function()
+				local teleportOptions = Instance.new("TeleportOptions")
+				teleportOptions.ServerInstanceId = jobId
+				TeleportService:TeleportAsync(PlaceId, { player }, teleportOptions)
+			end)
+			if not ok then
+				ok = pcall(function() TeleportService:TeleportToPlaceInstance(PlaceId, jobId, player) end)
+			end
+			return ok
+		end
+
+		-- FindAndHop: keeps trying (list, random server, teleport, 3 s check) until we are in another server
+		local function findAndHop(alive, maxTries)
+			local startJob = game.JobId
+			local tries = 0
+			while alive() and game.JobId == startJob do
+				tries += 1
+				if maxTries and tries > maxTries then return end
+				local ok, err = pcall(function()
+					local servers = getServerList()
+					local target = pickServer(servers)
+					if not target then
+						servers = getServerList(true)
+						target = pickServer(servers)
+					end
+					if not target then
+						visitedServers = { [startJob] = true }
+						target = pickServer(servers)
+					end
+					if target then
+						local now = tick()
+						if now - lastTeleportTime < TELEPORT_COOLDOWN then task.wait(TELEPORT_COOLDOWN - (now - lastTeleportTime)) end
+						lastTeleportTime = tick()
+						showToast("换服: 正在进入 " .. string.sub(target, 1, 8) .. "...")
+						if not doTeleport(target) then showToast("换服失败，换一个服务器再试") end
+						local deadline = os.clock() + HOP_TELEPORT_WAIT
+						while alive() and game.JobId == startJob and os.clock() < deadline do task.wait(0.1) end
+					else
+						showToast("换服: 没找到服务器，稍后再试")
+					end
+				end)
+				if not ok then warn("[WindowUI] 换服出错: " .. tostring(err)) end
+				task.wait(HOP_RETRY_WAIT)
+			end
+		end
+
+		local function hopLoop(myRun)
+			local function alive() return hopOn and runId == myRun end
+			showToast("换服来捡水果: 已开启，等待进入游戏")
+			repeat task.wait(0.5) until game:IsLoaded() or not alive()
+			repeat task.wait(0.5) until not alive() or (player.Character and player.Character:FindFirstChild("HumanoidRootPart"))
+			if not alive() then return end
+
+			api.setPick("hopAuto", true) -- the picker flies to the wanted fruits while this switch is on
+
+			local emptySince, huntSince, lastFruit = nil, nil, nil
+			while alive() do
+				task.wait(0.5)
+				local has, fruit, fname = api.hasWanted()
+				local now = os.clock()
+				local hopNow = false
+				if has then
+					emptySince = nil
+					if fruit ~= lastFruit then
+						lastFruit, huntSince = fruit, now
+						showToast("换服: 发现水果 " .. tostring(fname) .. "，去捡")
+					end
+					if huntSince and now - huntSince >= HUNT_LIMIT then hopNow = true end
+				else
+					lastFruit, huntSince = nil, nil
+					if not emptySince then
+						emptySince = now
+						showToast("没有要求的水果，" .. EMPTY_FOR .. " 秒后换服")
+					end
+					if now - emptySince >= EMPTY_FOR then hopNow = true end
+				end
+				if hopNow then
+					emptySince, lastFruit, huntSince = nil, nil, nil
+					findAndHop(alive)
+				end
+			end
+			api.setPick("hopAuto", false)
+		end
+
+		local setPickBtn -- the 捡水果 switch below (turned on together with 换服来捡水果)
+		addToggle(hopPage, "换服来捡水果", false, function(state)
+			hopOn = state
+			runId += 1
+			if state then
+				if setPickBtn then setPickBtn(true, true) end -- byUser = true: saved like a click
+				task.spawn(hopLoop, runId)
+			else
+				api.setPick("hopAuto", false)
+				showToast("换服来捡水果: 已关闭")
+			end
+		end)
+
+		local _, pickSetter = addToggle(hopPage, "捡水果", false, function(state)
+			api.setPick("hopBtn", state)
+		end)
+		setPickBtn = pickSetter
+
+		-- 稀有度筛选: the same filter as on the 水果 page (both pages are kept in sync)
+		api.makeRarityUI(hopPage, "换服稀有度")
+
+		-- test / manual: hop right now (5 tries)
+		addButton(hopPage, "立即换服", function()
+			task.spawn(function()
+				findAndHop(function() return true end, 5)
+			end)
 		end)
 	end)()
 end
