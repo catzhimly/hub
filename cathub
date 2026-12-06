@@ -754,6 +754,7 @@ do
 
 		-- finger / mouse drag
 		if not active then return end
+		if shared.WindowUI_stripDrag then return end -- the title row is being swiped sideways
 		local isTouch = active.input.UserInputType == Enum.UserInputType.Touch
 		if isTouch then
 			if input ~= active.input then return end
@@ -884,7 +885,7 @@ do
 	local FILE = "WindowUI_Save.json"
 	local S = { data = {}, toggles = {}, rows = {}, used = {}, seq = 0, pending = false }
 	shared.WindowUI_save = S
-	S.jobKeys = { ["一海任务/获得saber"] = true, ["一海任务/二海前置"] = true, ["发育/发育"] = true, ["发育/打选中的Boss"] = true }
+	S.jobKeys = { ["刷怪任务/获得saber"] = true, ["刷怪任务/二海前置"] = true, ["刷怪任务/三海前置"] = true, ["发育/发育"] = true, ["发育/打选中的Boss"] = true }
 	S.canFile = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
 
 	if S.canFile then
@@ -1014,10 +1015,10 @@ do
 	end
 end
 
--- ===== EARLY TEAM PICK (principles of the Banana Cat Hub + findfruit scripts) =====
+-- ===== EARLY TEAM PICK (principles of the 小猫hub + findfruit scripts) =====
 -- Runs on its own the moment the script starts, so it also works right after a server hop.
 -- It only does something when 自动选阵营 is saved as 海盗 or 海军 (value 2 / 3). Saved as 关, or never saved = nothing is picked.
---  Banana Cat Hub: wait for game:IsLoaded() + Player.DataLoaded, then for Main(/ Main (minimal)).ChooseTeam,
+--  小猫hub: wait for game:IsLoaded() + Player.DataLoaded, then for Main(/ Main (minimal)).ChooseTeam,
 --                  press the Pirates / Marines button with the keyboard (SelectedObject + Return key)
 --  findfruit:      wait for Remotes.CommF_, and if there is no team yet call CommF_:InvokeServer("SetTeam2", team)
 -- Both ways are used in turn, every second, until the team is set. A team that is already chosen is never changed.
@@ -1066,7 +1067,7 @@ do
 			while timeLeft() and stillWanted() and not hasTeam() do
 				tries += 1
 				if tries % 2 == 1 then
-					pcall(function() -- Banana Cat Hub way: press the button with the keyboard
+					pcall(function() -- 小猫hub way: press the button with the keyboard
 						local b = choose.Container[want].Frame.TextButton
 						b.Selectable = true
 						GuiService.SelectedObject = b
@@ -1198,10 +1199,12 @@ local settingsPage = makePage("设置")
 -- Tab switching
 local tabs = {}
 local tabCount = 0
+shared.WindowUI_subPages = {} -- sub-pages inside a tab (任务 -> 一海/二海/三海, 其他 -> 水果/宝箱), not tabs themselves
 
 local function showPage(name)
 	local pp = pages:FindFirstChild("点数") -- sub-page inside 玩家, not a tab
 	if pp then pp.Visible = false end
+	for _, sp in ipairs(shared.WindowUI_subPages) do sp.Visible = false end
 	for tabName, data in pairs(tabs) do
 		local active = (tabName == name)
 		data.page.Visible = active
@@ -1230,6 +1233,205 @@ local function addTab(name, page)
 	end)
 end
 
+-- Sub-pages inside a tab: the page title always keeps the tab's name, and next to it there is one button per
+-- function (including the original one); the open one is highlighted. Used by 玩家 / 刷怪 / 其他 / 任务.
+shared.WindowUI_nav = {}
+do
+	local N = shared.WindowUI_nav
+	local groups = {}
+	local function titleOf(page)
+		for _, ch in ipairs(page:GetChildren()) do
+			if ch:IsA("TextLabel") and ch.LayoutOrder == 0 then return ch end
+		end
+	end
+	local STEP = 92
+	local strips = {} -- { strip = ScrollingFrame, page = page }
+	local hookSwipe -- hookSwipe(gui, entry): lets a finger / mouse drag on that gui move the title row (set below)
+	local function rebuild(g)
+		for _, e in ipairs(g.list) do
+			local header = titleOf(e.page)
+			if header then
+				header.Text = g.title
+				for _, ch in ipairs(header:GetChildren()) do
+					if ch:IsA("GuiObject") then ch:Destroy() end
+				end
+				for i = #strips, 1, -1 do
+					if not strips[i].strip.Parent then table.remove(strips, i) end
+				end
+				local x0 = math.max(header.TextBounds.X, 40) + 18
+				local strip = Instance.new("ScrollingFrame")
+				strip.BackgroundTransparency = 1
+				strip.BorderSizePixel = 0
+				strip.ScrollBarThickness = 0
+				strip.ScrollingDirection = Enum.ScrollingDirection.X
+				strip.ScrollingEnabled = false -- moved by the drag code below (touch did not work natively)
+				strip.AutomaticCanvasSize = Enum.AutomaticSize.None
+				strip.CanvasSize = UDim2.new(0, #g.list * STEP, 0, 0)
+				strip.Position = UDim2.new(0, x0, 0, 0)
+				strip.Size = UDim2.new(1, -x0, 1, 0)
+				strip.Parent = header
+				local entry = { strip = strip, header = header, page = e.page, g = g }
+				strips[#strips + 1] = entry
+				hookSwipe(strip, entry)
+				for i, o in ipairs(g.list) do
+					local b = Instance.new("TextButton")
+					b.Position = UDim2.new(0, (i - 1) * STEP, 0, 0)
+					b.Size = UDim2.new(0, 84, 0, 26)
+					b.BackgroundColor3 = (o.page == e.page) and ACTIVE_COLOR or INACTIVE_COLOR
+					b.Text = o.label
+					b.Font = Enum.Font.GothamBold
+					b.TextSize = 14
+					b.TextColor3 = Color3.fromRGB(255, 255, 255)
+					b.Parent = strip
+					hookSwipe(b, entry) -- a swipe that starts on a button must move the row too
+					round(b, 13)
+					onClick(b, function()
+						if o.page == e.page then return end
+						e.page.Visible = false
+						o.page.Visible = true
+					end)
+				end
+			end
+		end
+	end
+
+	-- swipe the title row left / right (touch or mouse):
+	--   the buttons do not fit -> the row scrolls
+	--   they all fit            -> swipe left = next sub-page, swipe right = previous sub-page
+	-- The swipe is read from the title row's own input events (strip + every button) and only the finger's
+	-- movement is used, so there is no screen position / GuiInset maths that could miss the thin title row.
+	do
+		local drag = nil
+		local SWIPE_MIN = 40
+
+		local function pointer(input) -- x, y of this finger / mouse (only differences are used)
+			if input.UserInputType == Enum.UserInputType.Touch then
+				return input.Position.X, input.Position.Y
+			end
+			local m = UserInputService:GetMouseLocation()
+			return m.X, m.Y
+		end
+
+		local function finishDrag(d)
+			if drag ~= d then return end
+			drag = nil
+			shared.WindowUI_stripDrag = nil
+			if not d.started then return end
+			local strip = d.e.strip
+			local max = math.max(strip.CanvasSize.X.Offset - strip.AbsoluteSize.X, 0)
+			local dx = d.startX - d.lastX
+			if max <= 0 and math.abs(dx) >= SWIPE_MIN and strip.Parent and d.e.page.Visible then
+				local list, at = d.e.g.list, nil
+				for i, o in ipairs(list) do
+					if o.page == d.e.page then at = i end
+				end
+				local nextEntry = at and list[at + (dx > 0 and 1 or -1)]
+				if nextEntry then
+					d.e.page.Visible = false
+					nextEntry.page.Visible = true
+				end
+			end
+			task.delay(0.15, function() scrollDragged = false end)
+		end
+
+		local function moveDrag(d, x, y)
+			if drag ~= d or d.cancelled then return end
+			d.lastX = x
+			local dx = d.startX - x
+			if not d.started and math.abs(dx) > TAP_MAX_MOVE then
+				if math.abs(y - d.startY) > math.abs(dx) then
+					d.cancelled = true -- mostly up / down: that is the page scrolling, not the row
+					return
+				end
+				d.started = true
+				scrollDragged = true
+				shared.WindowUI_stripDrag = true -- the up / down page scroll stands still while the row moves
+			end
+			if d.started then
+				local strip = d.e.strip
+				local max = math.max(strip.CanvasSize.X.Offset - strip.AbsoluteSize.X, 0)
+				if max > 0 then
+					strip.CanvasPosition = Vector2.new(math.clamp(d.startCanvas + dx, 0, max), 0)
+				end
+			end
+		end
+
+		hookSwipe = function(gui, e)
+			gui.InputBegan:Connect(function(input)
+				if not isPressInput(input) or drag or not e.strip.Parent or not e.page.Visible then return end
+				local x, y = pointer(input)
+				local d = { input = input, e = e, startX = x, startY = y, lastX = x, t = os.clock(),
+					startCanvas = e.strip.CanvasPosition.X, started = false, cancelled = false }
+				drag = d
+				if input.UserInputType == Enum.UserInputType.Touch then
+					input.Changed:Connect(function()
+						if drag ~= d then return end
+						if input.UserInputState == Enum.UserInputState.End or input.UserInputState == Enum.UserInputState.Cancel then
+							finishDrag(d)
+						else
+							moveDrag(d, input.Position.X, input.Position.Y)
+						end
+					end)
+				end
+			end)
+		end
+
+		-- movement from UserInputService: the mouse, and the finger too (a second way next to input.Changed)
+		UserInputService.InputChanged:Connect(function(input)
+			if not drag then return end
+			if drag.input.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement then
+				local x, y = pointer(drag.input)
+				moveDrag(drag, x, y)
+			elseif drag.input.UserInputType == Enum.UserInputType.Touch and input == drag.input then
+				moveDrag(drag, input.Position.X, input.Position.Y)
+			end
+		end)
+
+		-- fallback start: if the per-button hooks above did not catch the press, look at where the press is. The WHOLE title
+		-- row (label + empty space + buttons) is the swipe area; the position is worked out like in the page scroller.
+		UserInputService.InputBegan:Connect(function(input)
+			if not isPressInput(input) or not main.Visible then return end
+			task.defer(function()
+				if drag and (drag.input == input or os.clock() - (drag.t or os.clock()) < 3) then return end
+				local p = Vector2.new(input.Position.X, input.Position.Y) + GuiService:GetGuiInset()
+				for i = #strips, 1, -1 do
+					local e = strips[i]
+					local h = e.header
+					if e.strip.Parent and h.Parent and e.page.Visible then
+						local pos, size = h.AbsolutePosition, h.AbsoluteSize
+						if p.X >= pos.X and p.X <= pos.X + size.X and p.Y >= pos.Y and p.Y <= pos.Y + size.Y then
+							local x, y = pointer(input)
+							drag = { input = input, e = e, startX = x, startY = y, lastX = x, t = os.clock(),
+								startCanvas = e.strip.CanvasPosition.X, started = false, cancelled = false }
+							return
+						end
+					end
+				end
+			end)
+		end)
+		UserInputService.InputEnded:Connect(function(input)
+			if not drag then return end
+			if (drag.input.UserInputType == Enum.UserInputType.Touch and input == drag.input)
+				or (drag.input.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseButton1) then
+				finishDrag(drag)
+			end
+		end)
+	end
+	-- add(tab name, page, button text, isTabPage): the page the tab opens has isTabPage = true
+	function N.add(title, page, label, isTabPage)
+		local g = groups[title]
+		if not g then
+			g = { title = title, list = {} }
+			groups[title] = g
+		end
+		g.list[#g.list + 1] = { page = page, label = label }
+		if not isTabPage then
+			shared.WindowUI_subPages[#shared.WindowUI_subPages + 1] = page
+		end
+		rebuild(g)
+	end
+end
+
 -- the 发育设置 tab only exists in the game with this id
 local FARM_GAME_IDS = {
 	[2753915549] = true,
@@ -1242,23 +1444,33 @@ local FARM_GAME_IDS = {
 local isFarmGame = FARM_GAME_IDS[game.PlaceId] == true or FARM_GAME_IDS[game.GameId] == true
 addTab("公告", noticePage)
 if isFarmGame then
-	shared.WindowUI_shopPage = makePage("商店") -- 商店 sits right above 发育设置 (kept in shared: the main chunk is near the 200 locals limit)
-	addTab("商店", shared.WindowUI_shopPage)
+	shared.WindowUI_shopPage = makePage("商店") -- sub-page of 其他 (kept in shared: the main chunk is near the 200 locals limit)
 	addTab("发育设置", mainPage)
-	addTab("发育", farmPage)
-	addTab(shared.WindowUI_seaPageName, prePage)
-	-- 水果 page (right above 玩家) only exists in the same games as 发育 (kept in shared: the main chunk is near the 200 locals limit)
+	addTab("刷怪", farmPage) -- the page is still named "发育" inside, so the saved switches keep working
+	-- 其他 tab (right under 刷怪): holds the 水果, 宝箱, 商店 and 获得物品 pages (kept in shared: the main chunk is near the 200 locals limit)
 	shared.WindowUI_fruitPage = makePage("水果")
-	addTab("水果", shared.WindowUI_fruitPage)
-	-- 宝箱 page (right under 水果): 捡宝箱
 	shared.WindowUI_chestPage = makePage("宝箱")
-	addTab("宝箱", shared.WindowUI_chestPage)
-	-- 换服 page (right under 宝箱): 换服来捡水果 / 捡水果 + 稀有度筛选
+	shared.WindowUI_questPage = makePage("刷怪任务") -- sub-page of 刷怪: 二海前置 / 三海前置
+	addTab("其他", shared.WindowUI_fruitPage)
+	-- 获得物品 page: the Get Items of 小猫hub, a sub-page of 其他 (kept in shared: the main chunk is near the 200 locals limit)
+	shared.WindowUI_itemPage = makePage("获得物品")
+	-- 换服 page: 自动换服 / 捡水果 + 稀有度筛选, a sub-page of 刷怪
 	shared.WindowUI_hopPage = makePage("换服")
-	addTab("换服", shared.WindowUI_hopPage)
+	-- title buttons (the title keeps the tab name, one button per function)
+	do
+		local N = shared.WindowUI_nav
+		N.add("刷怪", farmPage, "刷怪", true)
+		N.add("刷怪", shared.WindowUI_questPage, "任务")
+		N.add("刷怪", shared.WindowUI_hopPage, "换服")
+		N.add("其他", shared.WindowUI_fruitPage, "水果", true)
+		N.add("其他", shared.WindowUI_chestPage, "宝箱")
+		N.add("其他", shared.WindowUI_shopPage, "商店")
+		N.add("其他", shared.WindowUI_itemPage, "获得物品")
+	end
 end
 addTab("玩家", playerPage)
-addTab("透视", espPage)
+shared.WindowUI_nav.add("玩家", playerPage, "移动", true)
+shared.WindowUI_nav.add("玩家", espPage, "透视")
 if isFarmGame then -- webhook tab: same game ids as 发育, no account name needed (sits right above 设置)
 	shared.WindowUI_webhookPage = makePage("webhook")
 	addTab("webhook", shared.WindowUI_webhookPage)
@@ -1576,6 +1788,7 @@ do
 	-- who is flying right now ("fly" = 飞行开关, "mover" = auto fly to a point)
 	local sources = {}
 	local autoOn = false
+	local autoClipOn = false -- noclip switched on by a flight (set up where the Noclip switch is made)
 	local function applyWalk(state)
 		local sw = shared.WindowUI_walkSwitch -- the 水上行走 button (only in the farm games)
 		if sw then sw(state) else setWalk(state) end
@@ -1588,6 +1801,16 @@ do
 		elseif not any and autoOn then
 			autoOn = false
 			applyWalk(false)
+		end
+		-- noclip: on while any flight except the plain 飞行开关 ("fly": that one never touches noclip) is running
+		local clip = false
+		for key in pairs(sources) do
+			if key ~= "fly" then clip = true break end
+		end
+		if clip ~= autoClipOn then
+			autoClipOn = clip
+			local f = shared.WindowUI_noclipAuto
+			if f then pcall(f, clip) end
 		end
 	end
 	shared.WindowUI_flyWater = {
@@ -1707,8 +1930,17 @@ player.CharacterAdded:Connect(function()
 	noclipOriginal = {} -- the old character's parts are gone; noclip keeps running on the new one
 end)
 
+-- flying (to a boss, a fruit, a chest, a player, ...) switches noclip on by itself and off again afterwards; a noclip
+-- that the Noclip switch holds on is never switched off by it
+shared.WindowUI_noclipUser = false
+shared.WindowUI_noclipAuto = function(on)
+	if shared.WindowUI_noclipUser then return end
+	setNoclip(on)
+end
+
 -- Under the fly buttons: noclip on/off
 setNoclipSwitch = select(2, addToggle(playerPage, "Noclip开关", false, function(state)
+	shared.WindowUI_noclipUser = state
 	setNoclip(state)
 	-- keep the Noclip switch of the 发育设置 page (farm games only) in step with this one
 	if shared.WindowUI_noclipMirror then shared.WindowUI_noclipMirror(state) end
@@ -1753,14 +1985,7 @@ if isFarmGame then -- only in the farm game ids (same as 发育)
 		return b
 	end
 
-	headerButton(playerPage, "点数", function()
-		playerPage.Visible = false
-		pointsPage.Visible = true
-	end)
-	headerButton(pointsPage, "玩家", function()
-		pointsPage.Visible = false
-		playerPage.Visible = true
-	end)
+	shared.WindowUI_nav.add("玩家", pointsPage, "点数")
 
 	-- ----- the selecting place: a dropdown with ticks (not buttons that switch) -----
 	local dropBtn = Instance.new("TextButton")
@@ -3552,7 +3777,7 @@ spawnFn(function()
     if C.Notify then
         pcall(function()
             StarterGui:SetCore("SendNotification", {
-                Title = "FPS Boost（配置 " .. tostring(C.Profile) .. "）",
+                Title = "小猫hub 画质优化（配置 " .. tostring(C.Profile) .. "）",
                 Text = "场景处理完成，改动了 " .. processedTotal .. " 个对象",
                 Duration = 6,
             })
@@ -3836,10 +4061,13 @@ do
 	-- 自动开启aura (Buso Haki, from "Auto Turn On Buso"): once this switch is on, the aura is only turned on
 	-- while one of the 发育 functions (发育 / 打选中的Boss) or the 一海任务 jobs (获得saber / 二海前置) is running
 	local auraToken = 0
-	local JOB_KEYS = { "发育/发育", "发育/打选中的Boss", "一海任务/获得saber", "一海任务/二海前置" }
+	local JOB_KEYS = { "发育/发育", "发育/打选中的Boss", "刷怪任务/获得saber", "刷怪任务/二海前置", "刷怪任务/三海前置" }
 	local function anyJobOn()
 		local st = shared.WindowUI_toggleStates or {}
 		for _, k in ipairs(JOB_KEYS) do
+			if st[k] then return true end
+		end
+		for _, k in ipairs(shared.WindowUI_itemJobKeys or {}) do
 			if st[k] then return true end
 		end
 		return false
@@ -4298,7 +4526,7 @@ do
 				"        end",
 				"    end",
 				"    if lastErr then",
-				string.format('        pcall(function() game:GetService("StarterGui"):SetCore("SendNotification", { Title = "WindowUI", Text = %q .. tostring(lastErr), Duration = 12 }) end)', failLabel),
+				string.format('        pcall(function() game:GetService("StarterGui"):SetCore("SendNotification", { Title = "小猫hub", Text = %q .. tostring(lastErr), Duration = 12 }) end)', failLabel),
 				"    end",
 				"end)",
 			}
@@ -4964,8 +5192,17 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 	local exitWaitUntil = 0
 
 	RunService.Heartbeat:Connect(function(dt)
-		if shared.WindowUI_fruitBusy or shared.WindowUI_chestBusy then return end -- 捡水果 / 捡宝箱 first, then back to 发育
+		if shared.WindowUI_fruitBusy or shared.WindowUI_berryBusy or shared.WindowUI_chestBusy then return end -- 捡水果 / 捡浆果 / 捡宝箱 first, then back to 发育
 		local realTarget = mover.dodgeTarget or mover.target -- 躲避技能 overrides the normal target while it dodges
+		-- any job that flies the mover somewhere: 水上行走 + noclip on by themselves, off again when the mover is free
+		local wantFly = realTarget ~= nil and player.Character ~= nil
+		if wantFly ~= autoNoclip then
+			autoNoclip = wantFly
+			local fw = shared.WindowUI_flyWater
+			if fw then
+				if wantFly then fw.acquire("mover") else fw.release("mover") end
+			end
+		end
 		local target = realTarget
 		local exiting = false
 
@@ -5040,7 +5277,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 	-- because the click goes where the camera points.
 	RunService:BindToRenderStep("WindowUI_face", Enum.RenderPriority.Camera.Value + 1, function()
 		local facing = mover.facing
-		if not facing or not mover.target or shared.WindowUI_fruitBusy or shared.WindowUI_chestBusy then return end
+		if not facing or not mover.target or shared.WindowUI_fruitBusy or shared.WindowUI_berryBusy or shared.WindowUI_chestBusy then return end
 		local c = player.Character
 		local root = c and c:FindFirstChild("HumanoidRootPart")
 		if not root then return end
@@ -5641,9 +5878,9 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		return true
 	end
 
-	if shared.WindowUI_sea == 1 then -- 获得saber and 二海前置 only exist on the 一海任务 page
+	if shared.WindowUI_sea == 1 and shared.WindowUI_questPage then -- 获得saber only exists in the first sea; it sits on the 刷怪 > 任务 page
 	local saberBtn
-	saberBtn, setSaberSwitch = addToggle(prePage, "获得saber", false, function(state)
+	saberBtn, setSaberSwitch = addToggle(shared.WindowUI_questPage, "获得saber", false, function(state)
 		saberToken += 1
 		mover.target = nil
 		mover.facing = nil
@@ -5664,7 +5901,8 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			task.defer(function() setSaberSwitch(false) end)
 			return
 		end
-		if mover.setSea2 then mover.setSea2(false) end -- the mover follows one job at a time
+		if mover.setSea2 then mover.setSea2(false) end if mover.setSea3 then mover.setSea3(false) end if mover.setRip then mover.setRip(false) end -- the mover follows one job at a time
+		if mover.stopItems then mover.stopItems() end
 		local myToken = saberToken
 		local function alive() return myToken == saberToken end
 
@@ -5675,10 +5913,11 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			setSaberSwitch(false) -- the switch goes back to OFF; this also stops the mover
 		end)
 	end)
-	saberBtn.LayoutOrder = 1 -- keep it above 二海前置
+	saberBtn.LayoutOrder = 1
+	end -- (end of the sea 1 only part)
 
-	-- ===== 二海前置 (一海任务 page) =====
-	do
+	-- ===== 二海前置 + 三海前置 (刷怪 > 任务 sub-page) =====
+	if shared.WindowUI_questPage then
 		local SEA1_PLACES = { [2753915549] = true, [85211729168715] = true }
 		local sea2Token = 0
 		local sea2Btn, setSea2
@@ -5688,7 +5927,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			{ boss = "Ice Admiral", dodgeXOffset = DODGE_X, dodgeZOffset = DODGE_Z }, -- fight Ice Admiral until it dies
 			{ pos = Vector3.new(-1133.93, 9.78, 1718.48), toast = "已解锁二海" },
 		}
-		sea2Btn, setSea2 = addToggle(prePage, "二海前置", false, function(state)
+		sea2Btn, setSea2 = addToggle(shared.WindowUI_questPage, "二海前置", false, function(state)
 			sea2Token += 1
 			mover.target = nil
 			mover.facing = nil
@@ -5710,6 +5949,8 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 				return
 			end
 			if setSaberSwitch then setSaberSwitch(false) end -- the mover follows one job at a time
+			if mover.setSea3 then mover.setSea3(false) end if mover.setRip then mover.setRip(false) end
+			if mover.stopItems then mover.stopItems() end
 			local myToken = sea2Token
 			local function alive() return myToken == sea2Token end
 
@@ -5721,8 +5962,57 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		end)
 		sea2Btn.LayoutOrder = 2
 		mover.setSea2 = setSea2
+
+		-- ===== 三海前置 (right under 二海前置) =====
+		local sea3Token = 0
+		local sea3Btn, setSea3
+		-- the route for unlocking the third sea; same step format as SEA2_STEPS (pos / remote / interact / boss / toast ...)
+		local SEA3_STEPS = {
+		}
+		sea3Btn, setSea3 = addToggle(shared.WindowUI_questPage, "三海前置", false, function(state)
+			sea3Token += 1
+			mover.target = nil
+			mover.facing = nil
+			if not state then
+				if setAutoAttack then setAutoAttack(false) end
+				if setBringNpc then setBringNpc(false) end
+				return
+			end
+			if shared.WindowUI_sea == 3 then
+				showToast("已解锁三海")
+				task.defer(function() setSea3(false) end)
+				return
+			end
+			if shared.WindowUI_sea == 1 then
+				showToast("先解锁二海")
+				task.defer(function() setSea3(false) end)
+				return
+			end
+			if (getLevel() or 0) < 1500 then
+				showToast("等级没达到1500级")
+				task.defer(function() setSea3(false) end)
+				return
+			end
+			if #SEA3_STEPS == 0 then
+				showToast("三海前置: 路线还没填")
+				task.defer(function() setSea3(false) end)
+				return
+			end
+			if setSaberSwitch then setSaberSwitch(false) end -- the mover follows one job at a time
+			setSea2(false)
+			if mover.stopItems then mover.stopItems() end
+			local myToken = sea3Token
+			local function alive() return myToken == sea3Token end
+
+			task.spawn(function()
+				mover.runSteps("三海前置", SEA3_STEPS, alive)
+				if not alive() then return end
+				setSea3(false)
+			end)
+		end)
+		sea3Btn.LayoutOrder = 3
+		mover.setSea3 = setSea3
 	end
-	end -- (end of the sea 1 only part)
 
 	local _, setFarmSwitch = addToggle(farmPage, "发育", false, function(state)
 		farmToken += 1
@@ -5734,6 +6024,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			return
 		end
 		if shared.WindowUI_shopStop then pcall(shared.WindowUI_shopStop) end -- 商店 flights use the same mover: stop them first
+		if mover.stopItems then mover.stopItems() end
 		if setNoclipSwitch then setNoclipSwitch(true) end -- noclip on while farming
 		local myToken = farmToken
 		local function alive() return myToken == farmToken end
@@ -5839,6 +6130,9 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			local mobSince = nil -- when you arrived at the current mob
 			local floorY = nil -- Y (CFrame) when you got to the current mob: you never go lower than this until it is dead
 			local pulsedFor = nil -- with 躲避技能 on: the mob that already got its 0.1 s bring npc
+			-- where the last npc of this stage was (kept in shared, so it also survives into the next quest of the same stage)
+			shared.WindowUI_lastHuntPos = shared.WindowUI_lastHuntPos or {}
+			local huntKey = wantedName
 			while alive() and not abortFn() do
 				if not (current and bossIsAlive(current)) then
 					current = nearestMob(st.mobName) -- the old one died: take the next one
@@ -5855,13 +6149,21 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 					local ty = r.Position.Y + MOB_HEIGHT
 					if floorY and ty < floorY then ty = floorY end
 					mover.target = Vector3.new(r.Position.X, ty, r.Position.Z)
+					shared.WindowUI_lastHuntPos[huntKey] = mover.target -- remember where the npc was
 				elseif not waitingAtSpawn then
-					-- none alive right now: wait at the first farm point of this stage (or its spawn / quest NPC), keep looking
-					local waitPos = (st.points and st.points[1]) or findAreaPos(st)
-					if waitPos then
+					-- none alive right now: stay where the last npc was killed and keep looking (no flying back to the quest / spawn);
+					-- only when there was no npc yet: wait at the first farm point of this stage (or its spawn / quest NPC)
+					local lastPos = shared.WindowUI_lastHuntPos[huntKey]
+					if lastPos then
 						waitingAtSpawn = true
-						mover.target = waitPos
-						mover.arrived = false
+						mover.target = lastPos -- the mover holds this spot
+					else
+						local waitPos = (st.points and st.points[1]) or findAreaPos(st)
+						if waitPos then
+							waitingAtSpawn = true
+							mover.target = waitPos
+							mover.arrived = false
+						end
 					end
 				end
 				if (current and r) or waitingAtSpawn then assigned = true end
@@ -6263,7 +6565,8 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		-- the mover can only follow one job at a time: stop 发育 and 获得saber first
 		if setFarmSwitch then setFarmSwitch(false) end
 		if setSaberSwitch then setSaberSwitch(false) end
-		if mover.setSea2 then mover.setSea2(false) end
+		if mover.setSea2 then mover.setSea2(false) end if mover.setSea3 then mover.setSea3(false) end if mover.setRip then mover.setRip(false) end
+		if mover.stopItems then mover.stopItems() end
 
 		local name = selectedBoss
 		local myToken = bossToken
@@ -6276,6 +6579,2619 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			setBossSwitch(false)
 		end)
 	end)
+
+
+	-- ===== 杀作者 (= kill Rip Indra; 换服 page, right before 捡水果) =====
+	-- Looks for Rip Indra in this server (Workspace.Enemies / ReplicatedStorage / deep scan, the True Form too). Found -> fly to
+	-- it and kill it like 打选中的Boss. Not found for 8 s -> 换服 (the same hop as 自动换服) and look again in the next server.
+	-- The switch goes back to OFF once he is dead. The switch is saved, so 自动重新注入 keeps it going in the new server.
+	if shared.WindowUI_hopPage then
+		local ripToken = 0
+		local ripBtn
+		local setRip
+		local ripOn = false -- is the 杀作者 switch on? (自动换服 reads this to know which functions were chosen)
+		shared.WindowUI_ripApi = { isOn = function() return ripOn end }
+		local RIP_NAMES = { "rip_indra True Form", "rip_indra" }
+		local function findRip()
+			for _, n in ipairs(RIP_NAMES) do
+				if bossIsAlive(findBossModel(n, true)) then return n end
+			end
+		end
+		ripBtn, setRip = addToggle(shared.WindowUI_hopPage, "杀作者", false, function(state)
+			ripOn = state
+			ripToken += 1
+			mover.target = nil
+			mover.facing = nil
+			if not state then
+				if setAutoAttack then setAutoAttack(false) end
+				if setBringNpc then setBringNpc(false) end
+				return
+			end
+			if shared.WindowUI_sea == 2 then
+				showToast("二海没有作者")
+				task.defer(function() setRip(false) end)
+				return
+			end
+			-- the mover follows one job at a time
+			if setFarmSwitch then setFarmSwitch(false) end
+			if setSaberSwitch then setSaberSwitch(false) end
+			if setBossSwitch then setBossSwitch(false) end
+			if mover.setSea2 then mover.setSea2(false) end
+			if mover.setSea3 then mover.setSea3(false) end
+			if mover.stopItems then mover.stopItems() end
+
+			local myToken = ripToken
+			local function alive() return myToken == ripToken end
+			task.spawn(function()
+				repeat task.wait(0.5) until game:IsLoaded() or not alive()
+				repeat task.wait(0.5) until not alive() or (player.Character and player.Character:FindFirstChild("HumanoidRootPart"))
+				local killed, emptySince = false, nil
+				while alive() do
+					local n = findRip()
+					if n then
+						emptySince = nil
+						showToast("杀作者: 找到 " .. n .. "，去打")
+						fightBoss(n, alive, nil, DODGE_X, true, DODGE_Z)
+						if not alive() then return end
+						killed = true
+						task.wait(3) -- the True Form may show up right after
+					else
+						if killed then break end
+						if not emptySince then
+							emptySince = os.clock()
+							showToast("杀作者: 这个服没有，8 秒后换服")
+						end
+						if os.clock() - emptySince >= 8 then
+							emptySince = nil
+							local hop = shared.WindowUI_hopNow
+							if not hop then
+								showToast("杀作者: 换服还没准备好")
+								break
+							end
+							hop(alive)
+						end
+						task.wait(0.5)
+					end
+				end
+				if not alive() then return end
+				if killed then showToast("杀作者: 打完了") end
+				setRip(false)
+			end)
+		end)
+		ripBtn.LayoutOrder = 25 -- on the 换服 page: right after the two buy switches (20), right before 捡水果 (30)
+		mover.setRip = setRip
+	end
+
+
+	-- ===== 水果 page, top toggle (logic from the 小猫hub "Event Game": Auto Factory / Auto Pirate Raid) =====
+	-- Shown by game id: 二海 -> 自动工厂, 三海 -> 海盗袭击, 一海 -> nothing. It is the first row of the 水果 page.
+	--  自动工厂: the boss "Core" (Workspace.Enemies, or ReplicatedStorage while it is far away) -> fightBoss it.
+	--  海盗袭击: any live npc within 1000 studs of (-5543, 313, -2964) (Enemies first, then ReplicatedStorage; names with
+	--            Boss / Friend / Wraith, Oni2 and rip_indra True Form are skipped) -> hover over it with 自动攻击 on.
+	--            When the raid npc are gone it waits 10 s for the next wave before it goes idle.
+	;(function()
+		local sea = shared.WindowUI_sea
+		local page = shared.WindowUI_fruitPage
+		if not page or (sea ~= 2 and sea ~= 3) then return end
+
+		local RAID_CENTER = Vector3.new(-5543, 313, -2964)
+		local RAID_RADIUS = 1000
+		local RAID_WAIT = 10
+
+		local function mobAlive(m)
+			if not m or not m.Parent then return false end
+			local hrp = m:FindFirstChild("HumanoidRootPart")
+			local hum = m:FindFirstChildOfClass("Humanoid")
+			return hrp ~= nil and hum ~= nil and hum.Health > 0
+		end
+
+		local function scanRaid(folder)
+			if not folder then return nil end
+			for _, m in ipairs(folder:GetChildren()) do
+				if m:IsA("Model") then
+					local n = m.Name
+					if n ~= "Oni2" and n ~= "rip_indra True Form"
+						and not string.find(n, "Boss") and not string.find(n, "Friend") and not string.find(n, "Wraith")
+						and mobAlive(m)
+						and (m.HumanoidRootPart.Position - RAID_CENTER).Magnitude < RAID_RADIUS then
+						return m
+					end
+				end
+			end
+			return nil
+		end
+
+		local function findRaidMob()
+			return scanRaid(workspace:FindFirstChild("Enemies")) or scanRaid(game:GetService("ReplicatedStorage"))
+		end
+
+		local label = (sea == 2) and "自动工厂" or "海盗袭击"
+		local token = 0
+
+		-- 自动工厂 (二海) does not take the mover on its own any more: it WATCHES for the boss Core while whatever was switched on
+		-- before (发育, 打选中的Boss, 获得saber, 获得物品 jobs, ...) keeps running. When Core is alive it remembers the running
+		-- jobs, stops them, goes and kills Core, then switches the same jobs on again.
+		local JOB_KEYS = { "发育/发育", "发育/打选中的Boss", "刷怪任务/获得saber", "刷怪任务/二海前置", "刷怪任务/三海前置", "换服/杀作者" }
+		local function setJob(key, state)
+			if key == "发育/发育" then if setFarmSwitch then setFarmSwitch(state) end
+			elseif key == "发育/打选中的Boss" then if setBossSwitch then setBossSwitch(state) end
+			elseif key == "刷怪任务/获得saber" then if setSaberSwitch then setSaberSwitch(state) end
+			elseif key == "刷怪任务/二海前置" then if mover.setSea2 then mover.setSea2(state) end
+			elseif key == "刷怪任务/三海前置" then if mover.setSea3 then mover.setSea3(state) end
+			elseif key == "换服/杀作者" then if mover.setRip then mover.setRip(state) end
+			elseif shared.WindowUI_setItemJob then shared.WindowUI_setItemJob(key, state) end
+		end
+		local function runningJobs()
+			local st = shared.WindowUI_toggleStates or {}
+			local list = {}
+			for _, k in ipairs(JOB_KEYS) do if st[k] then list[#list + 1] = k end end
+			for _, k in ipairs(shared.WindowUI_itemJobKeys or {}) do if st[k] then list[#list + 1] = k end end
+			return list
+		end
+		local fightingCore = false
+
+		addToggle(page, label, false, function(state)
+			token += 1
+			if sea == 3 or fightingCore then -- the raid owns the mover; a Core fight in progress is cut short
+				mover.target = nil
+				mover.facing = nil
+			end
+			if not state then
+				if sea == 3 or fightingCore then
+					if setAutoAttack then setAutoAttack(false) end
+					if setBringNpc then setBringNpc(false) end
+				end
+				return
+			end
+			if sea == 3 then
+				-- the mover can only follow one job at a time: stop the others first
+				if setFarmSwitch then setFarmSwitch(false) end
+				if setSaberSwitch then setSaberSwitch(false) end
+				if setBossSwitch then setBossSwitch(false) end
+				if mover.setSea2 then mover.setSea2(false) end if mover.setSea3 then mover.setSea3(false) end if mover.setRip then mover.setRip(false) end
+				if mover.stopItems then mover.stopItems() end
+			end
+
+			local myToken = token
+			local function alive() return myToken == token end
+
+			task.spawn(function()
+				showToast(label .. ": 开始")
+				if sea == 2 then
+					-- 自动工厂: watch for Core; alive -> stop the running jobs, kill it, switch the same jobs on again
+					local lastWait = os.clock()
+					while alive() do
+						local core = findBossModel("Core", false)
+						if bossIsAlive(core) then
+							local saved = runningJobs()
+							showToast("自动工厂: 去打工厂")
+							fightingCore = true
+							if setFarmSwitch then setFarmSwitch(false) end
+							if setSaberSwitch then setSaberSwitch(false) end
+							if setBossSwitch then setBossSwitch(false) end
+							if mover.setSea2 then mover.setSea2(false) end if mover.setSea3 then mover.setSea3(false) end if mover.setRip then mover.setRip(false) end
+							if mover.stopItems then mover.stopItems() end
+							local fightStart = os.clock()
+							pcall(fightBoss, "Core", alive, nil, DODGE_X, true, DODGE_Z)
+							fightingCore = false
+							if alive() then
+								mover.target = nil
+								mover.facing = nil
+								if setAutoAttack then setAutoAttack(false) end
+								if setBringNpc then setBringNpc(false) end
+								for _, k in ipairs(saved) do pcall(setJob, k, true) end
+								showToast(#saved > 0 and "自动工厂: 工厂打完了，继续原来的功能" or "自动工厂: 工厂打完了")
+								-- the fight ended at once but Core is still there (cannot be reached?): let the old jobs run for a while
+								if os.clock() - fightStart < 3 and bossIsAlive(findBossModel("Core", false)) then
+									task.wait(10)
+								end
+							end
+							lastWait = os.clock()
+						end -- no notification while it is only watching for Core
+						task.wait(1)
+					end
+				else
+					-- 海盗袭击: hover over the nearest-listed raid npc, 自动攻击 hits everything around
+					pcall(equipMelee)
+					if setBringNpc then setBringNpc(false) end
+					if setAutoAttack then setAutoAttack(true) end
+					local detect, lastSeen, lastMob = false, 0, nil
+					while alive() do
+						local mob = findRaidMob()
+						if mob then
+							detect = true
+							lastSeen = os.clock()
+							local root = mob:FindFirstChild("HumanoidRootPart")
+							if mob ~= lastMob then
+								lastMob = mob
+								mover.arrived = false -- fly to the new one
+							end
+							mover.target = root.Position + Vector3.new(0, BOSS_HEIGHT, 0)
+						elseif detect and os.clock() - lastSeen >= RAID_WAIT then
+							detect, lastMob = false, nil -- no next wave: idle (the mover keeps holding its position)
+							showToast("海盗袭击: 没有海盗了，等待下一波")
+						end
+						task.wait(0.2)
+					end
+				end
+			end)
+		end)
+	end)()
+
+	-- ===== 获得物品 page (from the "Get and Upgrade Items" tab of 小猫hub; without Upgrade Weapon / Mastery Weapon) =====
+	-- The original code of every item is kept as it is (inside DEV_SRC below) and runs with a small compatibility layer:
+	--   toTarget  -> the shared mover of this window (fly + hold position, noclip by itself)
+	--   ClickM1   -> 自动攻击 ON,  BringMob -> bring npc ON,  UsedualFlock -> nothing
+	--   HopServer / SpecialHop -> the 换服 page's hop
+	--   Settings  -> the ON/OFF of the switches on this page
+	-- Only one of the "job" switches can run at a time (the mover follows one job); the buy switches (bone / sword / haki
+	-- color) can run next to a job.
+	;(function()
+		local page = shared.WindowUI_itemPage
+		if not page then return end
+		local ReplicatedStorage = game:GetService("ReplicatedStorage")
+		local CollectionService = game:GetService("CollectionService")
+		local loadFn = loadstring or load
+		if type(loadFn) ~= "function" or type(setfenv) ~= "function" or type(getfenv) ~= "function" then
+			warn("[WindowUI] 获得物品: this executor has no loadstring / setfenv")
+			return
+		end
+
+		-- ---------- the pieces of the dev script that the item code calls ----------
+		local Settings = { ["Select Weapon"] = "Melee", ["Select Method Hop CDK1"] = {} }
+
+		local function commF()
+			local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+			return remotes and remotes:FindFirstChild("CommF_")
+		end
+		local CommF = {
+			InvokeServer = function(_, ...)
+				local cf = commF()
+				if not cf then error("CommF_ not found") end
+				return cf:InvokeServer(...)
+			end,
+		}
+
+		-- the labels shown on this page (the dev name stays the key inside the code)
+		local LABELS = {
+			["Auto Trade Bone"] = "自动骨头抽奖",
+			["Auto Buy Legendary Sword"] = "自动买传说剑",
+			["Auto Buy Haki Color"] = "自动买霸气颜色",
+			["Hop Server [ Haki color or Legendary Sword]"] = "买完换服 (传说剑/霸气颜色)",
+			["Auto Get Rainbow Haki"] = "获得彩虹霸气",
+			["Auto Soul Guitar"] = "获得灵魂吉他",
+			["Auto CDK"] = "获得双刀",
+			["Auto Yama"] = "获得炎魔",
+			["Auto Tushita"] = "获得天羽",
+			["Auto TTK"] = "获得三刀",
+			["Auto Saber"] = "获得Saber",
+			["Auto Craft Item Shark Anchor"] = "合成船锚",
+			["Auto Yoru Mini"] = "获得小黑刀",
+			["Auto Yoru Mini (Hop Server)"] = "小黑刀换服",
+		}
+		-- switches that live on another page: 买完换服 + 小黑刀换服 -> 换服, 获得彩虹霸气 -> 刷怪 > 任务
+		-- (自动买霸气颜色 and 自动买传说剑 stay here and have a twin on the 换服 page, the two always show the same state)
+		local PAGE_OF = {
+			["Hop Server [ Haki color or Legendary Sword]"] = shared.WindowUI_hopPage,
+			["Auto Yoru Mini (Hop Server)"] = shared.WindowUI_hopPage,
+			["Auto Get Rainbow Haki"] = shared.WindowUI_questPage,
+		}
+		local TWIN_PAGE_OF = {
+			["Auto Buy Haki Color"] = shared.WindowUI_hopPage,
+			["Auto Buy Legendary Sword"] = shared.WindowUI_hopPage,
+		}
+		local TWIN_LABEL = {
+			["Auto Buy Haki Color"] = "自动购买武装色颜色",
+			["Auto Buy Legendary Sword"] = "自动购买传说剑",
+		}
+		-- row order on the 换服 page (the rest of that page is ordered where its own code is)
+		local HOP_ORDER = {
+			["Auto Buy Haki Color"] = 10,
+			["Auto Buy Legendary Sword"] = 20,
+			["Hop Server [ Haki color or Legendary Sword]"] = 60,
+			["Auto Yoru Mini (Hop Server)"] = 70,
+		}
+		-- switches that make the character move / fight (one at a time); the others are plain flags / buy loops
+		local MOVER_JOBS = {
+			["Auto Get Rainbow Haki"] = true, ["Auto Soul Guitar"] = true, ["Auto CDK"] = true, ["Auto Yama"] = true,
+			["Auto Tushita"] = true, ["Auto TTK"] = true, ["Auto Saber"] = true,
+			["Auto Craft Item Shark Anchor"] = true, ["Auto Yoru Mini"] = true,
+		}
+		local jobKeys = {}
+		for title in pairs(MOVER_JOBS) do jobKeys[#jobKeys + 1] = (PAGE_OF[title] or page).Name .. "/" .. LABELS[title] end
+		shared.WindowUI_itemJobKeys = jobKeys -- 自动开启aura counts these as running jobs
+
+		local function itemJobOn()
+			for title in pairs(MOVER_JOBS) do
+				if Settings[title] then return true end
+			end
+			return false
+		end
+
+		-- inventory (same list the dev script reads: Name / Type / Count / Mastery / Rarity)
+		local function B()
+			local ok, inv = pcall(function() return CommF:InvokeServer("getInventory") end)
+			if ok and type(inv) == "table" then return inv end
+			return {}
+		end
+
+		local invCache, invTime = nil, 0
+		local function CheckItemInventory(name)
+			if not invCache or tick() - invTime > 1 then
+				invCache = {}
+				for _, it in pairs(B()) do invCache[it.Name] = true end
+				invTime = tick()
+			end
+			return invCache[name] == true
+		end
+		local function CheckCountItem(name, need)
+			for _, it in pairs(B()) do
+				if it.Name == name and it.Count and it.Count >= need then return true end
+			end
+			return false
+		end
+
+		local function IsMobAlive(m)
+			return m and m.Parent and m:FindFirstChild("HumanoidRootPart") and m:FindFirstChildWhichIsA("Humanoid")
+				and m.Humanoid.Health > 0 or false
+		end
+		local function DetectItemPlr(name)
+			if player.Character and player.Character:FindFirstChild(name) or player.Backpack:FindFirstChild(name) then
+				return true
+			end
+		end
+		local function sizepart(m)
+			if not m or not m.Parent or not m:FindFirstChild("HumanoidRootPart") then return end
+			if player:DistanceFromCharacter(m.HumanoidRootPart.Position) <= 50 then
+				for _, p in ipairs(m:GetDescendants()) do
+					if (p:IsA("Part") or p:IsA("MeshPart")) and p.CanCollide then p.CanCollide = false end
+				end
+			end
+		end
+		local function DetectMob(names)
+			local best, bestD = nil, math.huge
+			local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+			if not root then return nil end
+			for _, m in ipairs(workspace.Enemies:GetChildren()) do
+				if (typeof(names) == "table" and table.find(names, m.Name) or m.Name == names) and IsMobAlive(m) then
+					local d = (m.HumanoidRootPart.Position - root.Position).Magnitude
+					if d < bestD then bestD, best = d, m end
+				end
+			end
+			return best
+		end
+		local function CheckNameBoss(names)
+			for _, m in ipairs(ReplicatedStorage:GetChildren()) do
+				if (typeof(names) == "table" and table.find(names, m.Name) or m.Name == names) and IsMobAlive(m) then return m end
+			end
+			for _, m in ipairs(workspace.Enemies:GetChildren()) do
+				if (typeof(names) == "table" and table.find(names, m.Name) or m.Name == names) and IsMobAlive(m) then return m end
+			end
+		end
+		local function equiptool(name)
+			local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+			if name and hum and player.Backpack:FindFirstChild(name) and not hum.Sit then
+				hum:EquipTool(player.Backpack:FindFirstChild(name))
+			end
+		end
+		local function NameWeapon(tip, wantTool)
+			local function find(c)
+				if not c then return nil end
+				for _, tool in ipairs(c:GetChildren()) do
+					if tool:IsA("Tool") and tool.ToolTip == tip then return wantTool and tool or tool.Name end
+				end
+			end
+			return find(player.Backpack) or find(player.Character)
+		end
+
+		-- mob spawn parts (same idea as the dev script)
+		local TableMobSpawn = {}
+		local function stripLv(s) return (string.gsub(s, " %p?Lv%.? %d+%p?", "")) end
+		local function DetectPartSpawnMob(name, skipIgnored)
+			local plain = string.find(name, "Lv.") and stripLv(name) or name
+			local function match(part)
+				if not part:IsA("Part") then return false end
+				local n = string.find(part.Name, "Lv.") and stripLv(part.Name) or part.Name
+				return (n == name or n == plain) and (not skipIgnored or not part:FindFirstChild("Ignored"))
+			end
+			for _, part in pairs(TableMobSpawn) do
+				if match(part) then return part end
+			end
+			local spawns = workspace:FindFirstChild("_WorldOrigin") and workspace._WorldOrigin:FindFirstChild("EnemySpawns")
+			if spawns then
+				for _, part in ipairs(spawns:GetChildren()) do
+					if match(part) then table.insert(TableMobSpawn, part) return part end
+				end
+			end
+			if type(getnilinstances) == "function" then
+				for _, part in pairs(getnilinstances()) do
+					if match(part) then table.insert(TableMobSpawn, part) return part end
+				end
+			end
+			return nil
+		end
+		local function DeleteIgnoredMobSpawn()
+			for _, part in pairs(TableMobSpawn) do
+				if part:FindFirstChild("Ignored") then part.Ignored:Destroy() end
+			end
+		end
+		local N = {}
+		local envTable -- the table the dev code runs in (set below); the dev code resets its own N = {} there
+		local function DetectNameTablePart(list)
+			local used = envTable and rawget(envTable, "N") or N
+			for _, n in next, list, nil do
+				if not table.find(used, n) then return n end
+			end
+		end
+
+		local ELITE = { "Diablo", "Urban", "Deandre" }
+		local function DetectEliteHunter()
+			for _, m in ipairs(ReplicatedStorage:GetChildren()) do
+				if m:IsA("Model") and table.find(ELITE, m.Name) and IsMobAlive(m) then return m end
+			end
+			for _, m in ipairs(workspace.Enemies:GetChildren()) do
+				if m:IsA("Model") and table.find(ELITE, m.Name) and IsMobAlive(m) then return m end
+			end
+		end
+
+		local function PathFindChest()
+			local spawns = workspace._WorldOrigin.PlayerSpawns.Pirates:GetChildren()
+			for _, c in ipairs(spawns) do
+				if c:IsA("Model") and c:FindFirstChild("Part") and not c:FindFirstChild("Ignored") then return c end
+			end
+		end
+		local function GetNearestChest()
+			local best, bestD = nil, math.huge
+			for _, c in ipairs(CollectionService:GetTagged("_ChestTagged")) do
+				if not c:GetAttribute("IsDisabled") and not c:FindFirstChild("Ignored") then
+					local d = player:DistanceFromCharacter(c.Position)
+					if d < bestD then bestD, best = d, c end
+				end
+			end
+			return best
+		end
+
+		local function GetPirateRaid(inStorage)
+			local list = (inStorage and ReplicatedStorage or workspace.Enemies):GetChildren()
+			for _, m in ipairs(list) do
+				if m:IsA("Model") and m.Name ~= "Oni2" and not string.find(m.Name, "Boss") and not string.find(m.Name, "Friend")
+					and not string.find(m.Name, "Wraith") and m.Name ~= "rip_indra True Form" and IsMobAlive(m)
+					and (m.HumanoidRootPart.Position - Vector3.new(-5543, 313, -2964)).Magnitude < 1000 then
+					return m
+				end
+			end
+		end
+
+		local function DetectButtons()
+			for _, b in ipairs(workspace.Map["Boat Castle"].Summoner.Circle:GetChildren()) do
+				if b:IsA("Part") and b.Part.BrickColor.Name ~= "Lime green" then return b end
+			end
+		end
+		local LEG_HAKI = { "Winter Sky", "Pure Red", "Snow White" }
+		local function IsMisisngLegHaki(asList)
+			local list = asList and {} or nil
+			local text
+			for _, c in pairs(CommF:InvokeServer("getColors")) do
+				if table.find(LEG_HAKI, c.HiddenName) and not c.Unlocked then
+					if list then table.insert(list, c.HiddenName) else text = text and (text .. ", " .. c.HiddenName) or c.HiddenName end
+				end
+			end
+			return list or text
+		end
+
+		-- ---------- movement / fighting: use the shared mover and the 自动攻击 / bring npc switches ----------
+		local function toTarget(cf)
+			if typeof(cf) ~= "CFrame" then return end
+			local pos = cf.Position
+			local old = mover.target
+			if not old or (old - pos).Magnitude > 6 then mover.arrived = false end -- a new place: fly there
+			mover.facing = nil
+			mover.target = pos
+		end
+		local function ClickM1()
+			if setAutoAttack then setAutoAttack(true) end
+		end
+		local function BringMob()
+			if setBringNpc then setBringNpc(true) end
+		end
+		local function stopFighting()
+			mover.target = nil
+			mover.facing = nil
+			mover.arrived = false
+			if setAutoAttack then setAutoAttack(false) end
+			if setBringNpc then setBringNpc(false) end
+		end
+
+		local function TouchPadHaki()
+			local pad = DetectButtons()
+			if not pad then return end
+			local function equipSkin(skin)
+				ReplicatedStorage.Modules.Net:FindFirstChild("RF/FruitCustomizerRF")
+					:InvokeServer({ StorageName = skin, Type = "AuraSkin", Context = "Equip" })
+			end
+			local color = pad.BrickColor.Name
+			if color == "Hot pink" then
+				equipSkin("Winter Sky")
+				toTarget(pad.CFrame)
+				task.wait(2)
+			elseif color == "Really red" then
+				equipSkin("Pure Red")
+				CommF:InvokeServer("activateColor", "Pure Red")
+				toTarget(pad.CFrame)
+				task.wait(2)
+			elseif color == "Oyster" then
+				equipSkin("Snow White")
+				CommF:InvokeServer("activateColor", "Snow White")
+				toTarget(pad.CFrame)
+				task.wait(2)
+			end
+		end
+
+		-- server hop = the 换服 page's hop (findAndHop is shared from there)
+		local function hopServer()
+			local hop = shared.WindowUI_hopNow
+			if not hop then
+				showToast("找不到换服功能")
+				task.wait(2)
+				return
+			end
+			hop(function()
+				return itemJobOn() or Settings["Hop Server [ Haki color or Legendary Sword]"] == true
+			end, 40)
+		end
+
+		-- ---------- the environment the dev code runs in ----------
+		local env_values = {
+			t = player,
+			A = { CreateNoti = function(o) showToast(tostring(o and (o.Desc or o.Title) or "")) end },
+			Settings = Settings,
+			SaveSettings = function(name, value) Settings[name] = value end,
+			CommF = CommF,
+			B = B,
+			N = N,
+			TableMobSpawn = TableMobSpawn,
+			toTarget = toTarget,
+			ClickM1 = ClickM1,
+			BringMob = BringMob,
+			UsedualFlock = function() end,
+			sizepart = sizepart,
+			IsMobAlive = IsMobAlive,
+			DetectItemPlr = DetectItemPlr,
+			DetectMob = DetectMob,
+			CheckNameBoss = CheckNameBoss,
+			equiptool = equiptool,
+			NameWeapon = NameWeapon,
+			CheckItemInventory = CheckItemInventory,
+			CheckCountItem = CheckCountItem,
+			DetectPartSpawnMob = DetectPartSpawnMob,
+			DeleteIgnoredMobSpawn = DeleteIgnoredMobSpawn,
+			DetectNameTablePart = DetectNameTablePart,
+			DetectEliteHunter = DetectEliteHunter,
+			PathFindChest = PathFindChest,
+			GetNearestChest = GetNearestChest,
+			GetPirateRaid = GetPirateRaid,
+			DetectButtons = DetectButtons,
+			IsMisisngLegHaki = IsMisisngLegHaki,
+			TouchPadHaki = TouchPadHaki,
+			HopServer = hopServer,
+			SpecialHop = function() hopServer() end, -- the dev one looks for a special server over HTTP; here it is a normal hop
+			TweenManager = { CancelCurrent = function() end },
+			PrepareMultiSelectList = function(list) return list end,
+			f = 0, -- chests collected so far (Yoru Mini counts them to know when to hop)
+			e = { "Reborn Skeleton", "Demonic Soul", "Living Zombie", "Posessed Mummy" }, -- the bones mobs (Haunted Castle)
+			NPCManager = setmetatable({}, {
+				__index = function(_, k)
+					return require(ReplicatedStorage:WaitForChild("NPCManager"))[k]
+				end,
+			}),
+		}
+
+		-- ---------- the page: GetItemsSection.CreateToggle / CreateDropdown of the dev code ----------
+		local setters = {}
+		local function stopOtherJobs(except)
+			for title in pairs(MOVER_JOBS) do
+				if title ~= except and setters[title] then setters[title](false) end
+			end
+		end
+		local function stopExternalJobs()
+			if shared.WindowUI_shopStop then pcall(shared.WindowUI_shopStop) end
+			if setFarmSwitch then setFarmSwitch(false) end
+			if setSaberSwitch then setSaberSwitch(false) end
+			if setBossSwitch then setBossSwitch(false) end
+			if mover.setSea2 then mover.setSea2(false) end if mover.setSea3 then mover.setSea3(false) end if mover.setRip then mover.setRip(false) end
+		end
+		shared.WindowUI_setItemJob = function(key, state) -- key like "获得物品/Auto Saber" (= toggle save key)
+			for title in pairs(MOVER_JOBS) do
+				if (PAGE_OF[title] or page).Name .. "/" .. LABELS[title] == key and setters[title] then
+					setters[title](state)
+					return
+				end
+			end
+		end
+		shared.WindowUI_stopAllJobs = function() stopOtherJobs(nil) stopExternalJobs() end -- 传送 uses it: the mover follows one job at a time
+		mover.stopItems = function() stopOtherJobs(nil) end -- called by 发育 / 获得saber / 二海前置 / Boss / 海盗袭击 when they start
+
+		local GetItemsSection = {}
+		function GetItemsSection.CreateToggle(opts, cb)
+			local title = opts.Title
+			if title == "Auto Yoru Mini (Hop Server)"                       -- 小黑刀换服 has no switch any more
+				or title == "Hop Server [ Haki color or Legendary Sword]" then -- 买完换服 neither
+				Settings[title] = false
+				return
+			end
+			local label = LABELS[title] or title
+			local isJob = MOVER_JOBS[title] == true
+			local busy = false
+			local setA, setB
+			local function onChange(state, from)
+				if busy then return end -- the twin switch only copies the state
+				busy = true
+				Settings[title] = state
+				if isJob then
+					stopFighting()
+					if state then
+						stopOtherJobs(title)
+						stopExternalJobs()
+					end
+				end
+				local ok, err = pcall(cb, state)
+				if from == "A" and setB then setB(state) elseif from == "B" and setA then setA(state) end
+				busy = false
+				if not ok then error(err, 0) end -- addToggle reports it and puts the switch back
+			end
+			local bA, bB
+			bA, setA = addToggle(PAGE_OF[title] or page, label, false, function(state) onChange(state, "A") end)
+			if PAGE_OF[title] == shared.WindowUI_hopPage and HOP_ORDER[title] then bA.LayoutOrder = HOP_ORDER[title] end
+			if TWIN_PAGE_OF[title] then
+				bB, setB = addToggle(TWIN_PAGE_OF[title], TWIN_LABEL[title] or label, false, function(state) onChange(state, "B") end)
+				if HOP_ORDER[title] then bB.LayoutOrder = HOP_ORDER[title] end
+			end
+			setters[title] = setA
+		end
+		-- the dev dropdown (several choices) becomes one switch per choice
+		local CDK_HOP_LABELS = {
+			["Find Cake Queen"] = "找大妈",
+			["Hop Raid Castle [ Delay 20s Hop Because check Raids Castle ]"] = "每20秒查海盗副本",
+		}
+		function GetItemsSection.CreateDropdown(opts)
+			local chosen = Settings[opts.Title] -- the dev code reads this table (name -> true)
+			local names = {}
+			for name in pairs(opts.List) do names[#names + 1] = name end
+			table.sort(names)
+			local KEY = page.Name .. "/双刀换服方式"
+
+			local dropBtn = Instance.new("TextButton")
+			dropBtn.Size = UDim2.new(1, 0, 0, 36)
+			dropBtn.BackgroundColor3 = INACTIVE_COLOR
+			dropBtn.Font = Enum.Font.GothamMedium
+			dropBtn.TextSize = 15
+			dropBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			dropBtn.Parent = page
+			dropBtn.LayoutOrder = #page:GetChildren()
+			round(dropBtn, 18)
+			glass(dropBtn, 0.45, 0.45, 0.78)
+			liquidClick(dropBtn, 18)
+
+			local optionsFrame = Instance.new("Frame")
+			optionsFrame.Size = UDim2.new(1, 0, 0, 0)
+			optionsFrame.AutomaticSize = Enum.AutomaticSize.Y
+			optionsFrame.BackgroundTransparency = 1
+			optionsFrame.Visible = false
+			optionsFrame.Parent = page
+			optionsFrame.LayoutOrder = #page:GetChildren()
+			local optLayout = Instance.new("UIListLayout")
+			optLayout.Padding = UDim.new(0, 6)
+			optLayout.SortOrder = Enum.SortOrder.LayoutOrder
+			optLayout.Parent = optionsFrame
+
+			local optionButtons = {}
+			local function refresh()
+				local picked = {}
+				for _, name in ipairs(names) do
+					local on = chosen[name] == true
+					if on then picked[#picked + 1] = CDK_HOP_LABELS[name] or name end
+					local ob = optionButtons[name]
+					if ob then
+						ob.Text = (on and "✓  " or "      ") .. (CDK_HOP_LABELS[name] or name)
+						ob.BackgroundColor3 = on and Color3.fromRGB(50, 160, 90) or INACTIVE_COLOR
+					end
+				end
+				local txt = #picked > 0 and table.concat(picked, "、") or "未选择"
+				dropBtn.Text = "双刀换服方式:  " .. txt .. (optionsFrame.Visible and "  ▲" or "  ▼")
+			end
+			local function save()
+				local list = {}
+				for _, name in ipairs(names) do
+					if chosen[name] then list[#list + 1] = name end
+				end
+				local sv = shared.WindowUI_save
+				if sv then sv.set(KEY, list) end
+			end
+			for idx, name in ipairs(names) do
+				local ob = Instance.new("TextButton")
+				ob.Size = UDim2.new(1, 0, 0, 32)
+				ob.BackgroundColor3 = INACTIVE_COLOR
+				ob.Font = Enum.Font.GothamMedium
+				ob.TextSize = 14
+				ob.TextColor3 = Color3.fromRGB(255, 255, 255)
+				ob.LayoutOrder = idx
+				ob.Parent = optionsFrame
+				round(ob, 14)
+				optionButtons[name] = ob
+				onClick(ob, function()
+					chosen[name] = (not chosen[name]) or nil
+					refresh()
+					save()
+				end)
+			end
+			onClick(dropBtn, function()
+				optionsFrame.Visible = not optionsFrame.Visible
+				refresh()
+			end)
+			refresh()
+			local sv = shared.WindowUI_save
+			if sv then
+				sv.rows[#sv.rows + 1] = { key = KEY, apply = function(v)
+					for k in pairs(chosen) do chosen[k] = nil end
+					if type(v) == "table" then
+						for _, name in ipairs(v) do chosen[name] = true end
+					end
+					refresh()
+				end }
+			end
+		end
+		env_values.GetItemsSection = GetItemsSection
+
+		-- ---------- 自动买传说剑 / 自动买霸气颜色: check the NPC, then buy with the remote (no flying) ----------
+		--   传说剑  -> NPC "Legendary Sword Dealer"   -> CommF_ "LegendarySwordDealer", "2"
+		--   霸气颜色 -> NPC "Barista Cousin"          -> CommF_ "BaristaCousin", "2"
+		-- No such NPC in this server (not seen for NO_NPC_WAIT s) -> nothing to buy here, 自动换服 hops. NPC there -> the
+		-- remote is called right away (CommF_:InvokeServer), then 已购买 <item> / 已有 is shown.
+		local NO_NPC_WAIT = 3 -- seconds without the NPC before the server counts as "no dealer"
+		local BUY_TRIES = 3   -- a buy that errors is tried this many times, then the dealer counts as finished
+		-- What was bought is told by comparing the lists before / after the buy:
+		--   传说剑  -> the swords of getInventory;  霸气颜色 -> the unlocked colours of getColors
+		-- buy() returns "bought", "<new item names>" / "owned" / nil (the remote failed)
+		local function swordSet()
+			local set = {}
+			for _, it in pairs(B()) do
+				if it.Name and (it.Type == nil or it.Type == "Sword") then set[it.Name] = true end
+			end
+			return set
+		end
+		local function colorSet()
+			local set = {}
+			local ok, list = pcall(function() return CommF:InvokeServer("getColors") end)
+			if ok and type(list) == "table" then
+				for _, c in pairs(list) do
+					if type(c) == "table" and c.Unlocked then set[tostring(c.HiddenName or c.Name or "?")] = true end
+				end
+			end
+			return set
+		end
+		local function buyAndCompare(getSet, invokeBuy)
+			local before = getSet()
+			local ok, res = pcall(invokeBuy)
+			if not ok then return nil end
+			if res ~= nil then warn("[WindowUI] 自动购买 remote returned: " .. tostring(res)) end
+			task.wait(0.6) -- let the server hand the item over
+			local new = {}
+			for name in pairs(getSet()) do
+				if not before[name] then new[#new + 1] = name end
+			end
+			if #new > 0 then return "bought", table.concat(new, ", ") end
+			return "owned"
+		end
+		local DEALERS = {
+			{ key = "Auto Buy Legendary Sword", npc = "Legendary Sword Dealer", label = "传说剑",
+				buy = function()
+					return buyAndCompare(swordSet, function() return CommF:InvokeServer("LegendarySwordDealer", "2") end)
+				end },
+			{ key = "Auto Buy Haki Color", npc = "Barista Cousin", label = "武装色颜色",
+				buy = function()
+					return buyAndCompare(colorSet, function() return CommF:InvokeServer("BaristaCousin", "2") end)
+				end },
+		}
+		local dealerState = {} -- [key] = { missingSince, tries, buying, state = "wait" / "absent" / "done" }
+		for _, d in ipairs(DEALERS) do dealerState[d.key] = { state = "wait" } end
+
+		-- the nearest NPC with this name (workspace.NPCs / ReplicatedStorage.NPCs, then the game's NPCManager)
+		local function findDealerNpc(name)
+			local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+			local best, bestDist
+			for _, folder in ipairs({ workspace:FindFirstChild("NPCs"), ReplicatedStorage:FindFirstChild("NPCs") }) do
+				if folder then
+					for _, npc in ipairs(folder:GetChildren()) do
+						local hrp = npc.Name == name and npc:FindFirstChild("HumanoidRootPart")
+						if hrp and npc:GetAttribute("NPCLoaded") ~= false and npc:GetAttribute("NPCReady") ~= false then
+							local d = root and (root.Position - hrp.Position).Magnitude or 0
+							if not bestDist or d < bestDist then best, bestDist = npc, d end
+						end
+					end
+				end
+			end
+			if best then return best end
+			local okM, mgr = pcall(function() return require(ReplicatedStorage:WaitForChild("NPCManager", 2)) end)
+			if okM and mgr then
+				local okN, npc = pcall(function() return mgr.getNPCsByName(name)[1]._modelState._instance end)
+				if okN and npc and npc:FindFirstChild("HumanoidRootPart") then return npc end
+			end
+			return nil
+		end
+
+		-- 自动换服 asks this
+		shared.WindowUI_buyApi = {
+			-- is 自动买传说剑 / 自动买霸气颜色 switched on?
+			isOn = function() return Settings["Auto Buy Haki Color"] == true or Settings["Auto Buy Legendary Sword"] == true end,
+			-- "done" = every switched-on dealer is finished in this server (bought, or the NPC is not here); "wait" = still busy
+			status = function()
+				for _, d in ipairs(DEALERS) do
+					if Settings[d.key] == true and dealerState[d.key].state == "wait" then return "wait" end
+				end
+				return "done"
+			end,
+		}
+
+		-- No flying: when the dealer NPC is in this server the remote is called right away (CommF_:InvokeServer, like the
+		-- 商店 page buttons); the NPC not being here for NO_NPC_WAIT seconds means 自动换服 hops.
+		task.spawn(function()
+			while true do
+				task.wait(0.25)
+				pcall(function()
+					for _, d in ipairs(DEALERS) do
+						local st = dealerState[d.key]
+						if Settings[d.key] ~= true then
+							st.state, st.missingSince, st.tries = "wait", nil, nil -- switched off: forget, start fresh next time
+						elseif st.state == "wait" and not st.buying then
+							if findDealerNpc(d.npc) then
+								st.missingSince = nil
+								-- buy once and tell the result (已购买 <item> / 已有); then this dealer is finished and
+								-- 自动换服 goes on to the next server
+								st.buying = true
+								task.spawn(function()
+									local ok, kind, names = pcall(d.buy)
+									if ok and kind == "bought" then
+										st.state = "done"
+										showToast("已购买 " .. d.label .. ": " .. tostring(names))
+									elseif ok and kind == "owned" then
+										st.state = "done"
+										showToast("已有 " .. d.label .. "，继续换服")
+									else
+										st.tries = (st.tries or 0) + 1
+										if st.tries >= BUY_TRIES then
+											st.state = "done"
+											showToast("自动买" .. d.label .. ": 购买失败，继续换服")
+										end
+									end
+									st.buying = false
+								end)
+							else
+								st.missingSince = st.missingSince or os.clock()
+								if os.clock() - st.missingSince >= NO_NPC_WAIT then
+									st.state = "absent"
+									showToast("自动买" .. d.label .. ": 这个服没有 " .. d.npc)
+								end
+							end
+						end
+					end
+				end)
+			end
+		end)
+
+		-- ---------- the buy loops (these switches have no code of their own in the Get Items tab) ----------
+		task.spawn(function()
+			while true do
+				task.wait(1)
+				pcall(function()
+					if Settings["Auto Trade Bone"] then CommF:InvokeServer("Bones", "Buy", 1, 1) end
+					-- 传说剑 / 霸气颜色 are bought by the dealer loop above; the hop is 自动换服's (see hopLoop)
+				end)
+			end
+		end)
+
+		-- ---------- run the dev code ----------
+		local DEV_SRC = [=====[
+GetItemsSection.CreateToggle(
+	{ Title = "Auto Trade Bone", Desc = nil, Default = Settings["Auto Trade Bone"] or false },
+	function(g)
+		SaveSettings("Auto Trade Bone", g)
+	end
+)
+GetItemsSection.CreateToggle(
+	{ Title = "Auto Buy Legendary Sword", Desc = nil, Default = Settings["Auto Buy Legendary Sword"] or false },
+	function(g)
+		SaveSettings("Auto Buy Legendary Sword", g)
+	end
+)
+GetItemsSection.CreateToggle(
+	{ Title = "Auto Buy Haki Color", Desc = nil, Default = Settings["Auto Buy Haki Color"] or false },
+	function(g)
+		SaveSettings("Auto Buy Haki Color", g)
+	end
+)
+GetItemsSection.CreateToggle(
+	{
+		Title = "Hop Server [ Haki color or Legendary Sword]",
+		Desc = nil,
+		Default = Settings["Hop Server [ Haki color or Legendary Sword]"] or false,
+	},
+	function(g)
+		SaveSettings("Hop Server [ Haki color or Legendary Sword]", g)
+	end
+)
+local g = { "Stone", "Hydra Leader", "Kilo Admiral", "Captain Elephant", "Beautiful Pirate" }
+function DetectQuestRainBowHaki(R)
+	if not R then
+		for R, R in next, g, nil do
+			if
+				game:GetService("Players").LocalPlayer.PlayerGui.Main.Quest.Visible
+				and (string.find(game.Players.LocalPlayer.PlayerGui.Main.Quest.Container.QuestTitle.Title.Text, R))
+			then
+				return false
+			end
+		end
+		for R, R in next, g, nil do
+			if
+				not string.find(game.Players.LocalPlayer.PlayerGui.Main.Quest.Container.QuestTitle.Title.Text, R)
+				or not game:GetService("Players").LocalPlayer.PlayerGui.Main.Quest.Visible
+			then
+				return true
+			end
+		end
+	else
+		for R, R in next, g, nil do
+			if string.find(game.Players.LocalPlayer.PlayerGui.Main.Quest.Container.QuestTitle.Title.Text, R) then
+				return R
+			end
+		end
+	end
+end
+function GetRainBowHaki()
+	if game.ReplicatedStorage.Remotes.CommF_:InvokeServer("HornedMan") == 1 then
+		A.CreateNoti({ Title = "小猫hub", Desc = "已获得彩虹武装色", ShowTime = 5 })
+		wait(5)
+		return
+	end
+	local g = workspace.NPCs:FindFirstChild("Horned Man")
+		or (game:GetService("ReplicatedStorage").NPCs:FindFirstChild("Horned Man"))
+		or NPCManager.getNPCsByName("Horned Man")[1]._modelState._instance
+	if DetectQuestRainBowHaki() then
+		if t:DistanceFromCharacter(g.HumanoidRootPart.Position) > 8 then
+			toTarget(g.HumanoidRootPart.CFrame)
+		else
+			wait(2)
+			game.ReplicatedStorage.Remotes.CommF_:InvokeServer("HornedMan", "Bet")
+		end
+	else
+		local g = CheckNameBoss(DetectQuestRainBowHaki(true))
+		if g then
+			repeat
+				task.wait()
+				sizepart(g)
+				if Settings["Select Weapon"] == "Blox Fruit" then
+					toTarget(g.HumanoidRootPart.CFrame * CFrame.new(-7, 20, 0))
+				else
+					toTarget(g.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
+				end
+				ClickM1(g)
+				UsedualFlock()
+			until not IsMobAlive(g) or not Settings["Auto Get Rainbow Haki"]
+		else
+			A.CreateNoti({ Title = "小猫hub", Desc = "等待 Boss 出现", ShowTime = 5 })
+			wait(5)
+		end
+	end
+end
+GetItemsSection.CreateToggle(
+	{ Title = "Auto Get Rainbow Haki", Desc = nil, Default = Settings["Auto Get Rainbow Haki"] or false },
+	function(g)
+		if g then
+			spawn(function()
+				while Settings["Auto Get Rainbow Haki"] and (task.wait(0.1)) do
+					local R, R = pcall(function()
+						GetRainBowHaki()
+					end)
+				end
+			end)
+		end
+		SaveSettings("Auto Get Rainbow Haki", g)
+	end
+)
+function CountZombie(g)
+	local R = 0
+	for m, m in pairs(game.workspace.Enemies:GetChildren()) do
+		R = if m.Name == "Living Zombie" and m.Humanoid.Health > 0 then if not g then R + 1 else R else R
+	end
+	return R
+end
+BlankTablets = { "Segment6", "Segment2", "Segment8", "Segment9", "Segment5" }
+Trophy =
+	{ Segment1 = "Trophy1", Segment3 = "Trophy2", Segment4 = "Trophy3", Segment7 = "Trophy4", Segment10 = "Trophy5" }
+Pipes = {
+	Part1 = "Really black",
+	Part2 = "Really black",
+	Part3 = "Dusty Rose",
+	Part4 = "Storm blue",
+	Part5 = "Really black",
+	Part6 = "Parsley green",
+	Part7 = "Really black",
+	Part8 = "Dusty Rose",
+	Part9 = "Really black",
+	Part10 = "Storm blue",
+}
+function DetectHighHealthMob(g)
+	local R, m = 0
+	for l, S in pairs(game.Workspace.Enemies:GetChildren()) do
+		if (typeof(g) == "table" and (table.find(g, S.Name)) or S.Name == g) and (IsMobAlive(S)) then
+			l = S.Humanoid.Health
+			if l > R then
+				R, m = l, S
+			end
+		end
+	end
+	return m
+end
+function GuitarPuzzleProgress()
+	if not CommF:InvokeServer("GuitarPuzzleProgress", "Check") then
+		if
+			game.Lighting.Sky.MoonTextureId == "http://www.roblox.com/asset/?id=9709149431"
+			and (game.Lighting.ClockTime > 16 or game.Lighting.ClockTime < 5)
+		then
+			if t:DistanceFromCharacter(Vector3.new(-8654.314453125, 140.9499053955078, 6167.5283203125)) > 50 then
+				toTarget(CFrame.new(-8654.314453125, 140.9499053955078, 6167.5283203125))
+			end
+			CommF:InvokeServer("gravestoneEvent", 2)
+			CommF:InvokeServer("gravestoneEvent", 2, true)
+			task.wait(1)
+		else
+			A.CreateNoti({ Title = "小猫hub", Desc = "换服寻找满月", ShowTime = 5 })
+			SpecialHop("FullMoon")
+		end
+	else
+		if t.PlayerGui.Main.Dialogue.Visible then
+			game:GetService("VirtualUser"):Button1Down(Vector2.new(0, 0))
+			game:GetService("VirtualUser"):Button1Down(Vector2.new(0, 0))
+		end
+		if not CommF:InvokeServer("GuitarPuzzleProgress", "Check").Swamp then
+			if
+				(
+					CFrame.new(-10171.7607421875, 138.62667846679688, 6008.0654296875).Position
+					- t.Character.HumanoidRootPart.Position
+				).Magnitude > 100
+			then
+				toTarget(CFrame.new(-10171.7607421875, 158.62667846679688, 6008.0654296875))
+			elseif CountZombie() == 6 then
+				repeat
+					task.wait()
+					local g = (DetectHighHealthMob("Living Zombie"))
+					repeat
+						task.wait()
+						g = DetectHighHealthMob("Living Zombie")
+						sizepart(g)
+						UsedualFlock()
+						ClickM1(g)
+						if Settings["Select Weapon"] == "Blox Fruit" then
+							toTarget(g.HumanoidRootPart.CFrame * CFrame.new(-7, 20, 0))
+						else
+							toTarget(g.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
+						end
+					until not IsMobAlive(g)
+				until CountZombie() == 0
+			end
+			return
+		elseif not CommF:InvokeServer("GuitarPuzzleProgress", "Check").Gravestones then
+			if t:DistanceFromCharacter(Vector3.new(-8761.4765625, 142.10487365722656, 6086.07861328125)) > 50 then
+				toTarget(CFrame.new(-8761.4765625, 142.10487365722656, 6086.07861328125))
+			else
+				local g = {
+					game.workspace.Map["Haunted Castle"].Placard1.Right.ClickDetector,
+					game.workspace.Map["Haunted Castle"].Placard2.Right.ClickDetector,
+					game.workspace.Map["Haunted Castle"].Placard3.Left.ClickDetector,
+					game.workspace.Map["Haunted Castle"].Placard4.Right.ClickDetector,
+					game.workspace.Map["Haunted Castle"].Placard5.Left.ClickDetector,
+					game.workspace.Map["Haunted Castle"].Placard6.Left.ClickDetector,
+					game.workspace.Map["Haunted Castle"].Placard7.Left.ClickDetector,
+				}
+				for R, R in pairs(g) do
+					fireclickdetector(R)
+				end
+			end
+		elseif not CommF:InvokeServer("GuitarPuzzleProgress", "Check").Ghost then
+			if t:DistanceFromCharacter(Vector3.new(-9755.6591796875, 271.0661315917969, 6290.61474609375)) > 50 then
+				toTarget(CFrame.new(-9755.6591796875, 271.0661315917969, 6290.61474609375))
+			end
+			CommF:InvokeServer("GuitarPuzzleProgress", "Ghost")
+			task.wait(3)
+		elseif not CommF:InvokeServer("GuitarPuzzleProgress", "Check").Trophies then
+			if t:DistanceFromCharacter(Vector3.new(-9530.0126953125, 6.104853630065918, 6054.83349609375)) > 50 then
+				toTarget(CFrame.new(-9530.0126953125, 6.104853630065918, 6054.83349609375))
+			end
+			local g = game.workspace.Map["Haunted Castle"].Tablet
+			for R, m in pairs(BlankTablets) do
+				R = g[m]
+				if R.Line.Position.X ~= -9707.86328125 then
+					repeat
+						task.wait()
+						fireclickdetector(R.ClickDetector)
+					until R.Line.Position.X == -9707.86328125
+				end
+			end
+			for R, m in pairs(Trophy) do
+				local l = tostring(game.workspace.Map["Haunted Castle"].Trophies.Quest[m].Handle.CFrame):split(", ")[4]
+				m = if l == "1" or l == "-1" then "90" else "180"
+				if not string.find(tostring(g[R].Line.Rotation.Z), m) then
+					repeat
+						task.wait()
+						fireclickdetector(g[R].ClickDetector)
+					until string.find(tostring(g[R].Line.Rotation.Z), m)
+				end
+			end
+		elseif not CommF:InvokeServer("GuitarPuzzleProgress", "Check").Pipes then
+			for g, R in pairs(Pipes) do
+				local m = game.workspace.Map["Haunted Castle"]["Lab Puzzle"].ColorFloor.Model[g]
+				if m.BrickColor.Name ~= R then
+					repeat
+						task.wait()
+						fireclickdetector(m.ClickDetector)
+					until m.BrickColor.Name == R
+				end
+			end
+		end
+	end
+end
+function DetectRequestSoulGuitar()
+	local g, R, m = {}
+	if not CheckCountItem("Ectoplasm", 250) then
+		m, g, R =
+			"TravelDressrosa",
+			{ "Ship Deckhand", "Ship Steward", "Ship Officer", "Ship Engineer" },
+			getgenv().CheckPlaceId2
+	elseif not CheckCountItem("Bones", 500) then
+		m, g, R =
+			"TravelZou",
+			{ "Reborn Skeleton", "Demonic Soul", "Living Zombie", "Posessed Mummy" },
+			getgenv().CheckPlaceId
+	end
+	return g, R, m
+end
+function AutoSoulGuitar()
+	if
+		game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("soulGuitarBuy", true)
+		== "[You already own this item.]"
+	then
+		A.CreateNoti({ Title = "小猫hub", Desc = "你已经拥有这个物品", ShowTime = 5 })
+		task.wait(5)
+		return
+	end
+	if t.Data.Fragments.Value < 5000 then
+		A.CreateNoti({ Title = "小猫hub", Desc = "f币已达到 5000 以上", ShowTime = 5 })
+		wait(5)
+		return
+	end
+	if CheckCountItem("Dark Fragment", 1) and (CheckCountItem("Ectoplasm", 250)) and (CheckCountItem("Bones", 500)) then
+		game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("soulGuitarBuy", true)
+		game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("soulGuitarBuy")
+		if game.PlaceId == getgenv().CheckPlaceId then
+			GuitarPuzzleProgress()
+		else
+			game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("TravelZou")
+		end
+		return
+	end
+	if not CheckCountItem("Dark Fragment", 1) then
+		if game.PlaceId == getgenv().CheckPlaceId2 then
+			if CheckNameBoss("Darkbeard") then
+				local g = CheckNameBoss("Darkbeard")
+				if g then
+					repeat
+						task.wait()
+						sizepart(g)
+						if Settings["Select Weapon"] == "Blox Fruit" then
+							toTarget(g.HumanoidRootPart.CFrame * CFrame.new(-7, 20, 0))
+						else
+							toTarget(g.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
+						end
+						UsedualFlock()
+						ClickM1(g)
+					until not IsMobAlive(g) or not Settings["Auto Soul Guitar"]
+				end
+			elseif
+				t.Character:FindFirstChild("Fist of Darkness") or (t.Backpack:FindFirstChild("Fist of Darkness"))
+			then
+				if
+					(
+						game:GetService("Workspace").Map.DarkbeardArena.Summoner.Detection.Position
+						- t.Character.HumanoidRootPart.Position
+					).Magnitude <= 5
+				then
+					equiptool("Fist of Darkness")
+					firetouchinterest(
+						game.Players.LocalPlayer.Character["Fist of Darkness"].Handle,
+						game:GetService("Workspace").Map.DarkbeardArena.Summoner.Detection,
+						0
+					)
+					firetouchinterest(
+						game.Players.LocalPlayer.Character["Fist of Darkness"].Handle,
+						game:GetService("Workspace").Map.DarkbeardArena.Summoner.Detection,
+						1
+					)
+					firetouchinterest(
+						t.Character.HumanoidRootPart,
+						game:GetService("Workspace").Map.DarkbeardArena.Summoner.Detection,
+						0
+					)
+					firetouchinterest(
+						t.Character.HumanoidRootPart,
+						game:GetService("Workspace").Map.DarkbeardArena.Summoner.Detection,
+						1
+					)
+				else
+					toTarget(game:GetService("Workspace").Map.DarkbeardArena.Summoner.Detection.CFrame)
+				end
+			else
+				local g = GetNearestChest()
+				if g then
+					local R
+					repeat
+						task.wait()
+						if
+							(game.Players.LocalPlayer.Character.HumanoidRootPart.Position - g.Position).Magnitude <= 5
+						then
+							if not R then
+								R = (tick())
+							elseif tick() - R >= 5 then
+								Instance.new("IntValue", g).Name = "Ignored"
+								wait(0.5)
+							end
+							game:GetService("VirtualInputManager"):SendKeyEvent(true, "Space", false, game)
+							wait()
+							game:GetService("VirtualInputManager"):SendKeyEvent(false, "Space", false, game)
+							TweenManager.CancelCurrent()
+						end
+						toTarget(g.CFrame, true)
+					until not g
+						or not g.Parent
+						or not Settings["Auto Soul Guitar"]
+						or (t.Character:FindFirstChild("Fist of Darkness"))
+						or (t.Backpack:FindFirstChild("Fist of Darkness"))
+						or (g:GetAttribute("IsDisabled"))
+						or (g:FindFirstChild("Ignored"))
+						or not g:FindFirstChild("TouchInterest")
+				else
+					local g = PathFindChest()
+					if g then
+						toTarget(g.Part.CFrame)
+						if
+							(g.Part.Position - t.Character.HumanoidRootPart.Position).Magnitude <= 100
+							or (GetNearestChest())
+						then
+							Instance.new("IntValue", g).Name = "Ignored"
+						end
+					else
+						for g, g in pairs(game:GetService("Workspace")._WorldOrigin.PlayerSpawns.Pirates:GetChildren()) do
+							if g:FindFirstChild("Ignored") then
+								g:FindFirstChild("Ignored"):Destroy()
+							end
+						end
+					end
+				end
+			end
+		else
+			game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("TravelDressrosa")
+		end
+	else
+		local g, R, m = DetectRequestSoulGuitar()
+		if game.PlaceId == R then
+			local R = DetectMob(g)
+			if R then
+				repeat
+					task.wait()
+					sizepart(R)
+					BringMob(R)
+					UsedualFlock()
+					ClickM1(R)
+					if Settings["Select Weapon"] == "Blox Fruit" then
+						toTarget(R.HumanoidRootPart.CFrame * CFrame.new(-7, 20, 0))
+					else
+						toTarget(R.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
+					end
+				until not IsMobAlive(R) or not Settings["Auto Soul Guitar"]
+			elseif typeof(g) == "table" then
+				if #N >= #g then
+					N = {}
+					return
+				end
+				local R = DetectPartSpawnMob(DetectNameTablePart(g))
+				if R then
+					table.insert(N, DetectNameTablePart(g))
+					repeat
+						wait()
+						toTarget(R.CFrame * CFrame.new(0, 60, 0))
+					until (R.Position - t.Character.HumanoidRootPart.Position).Magnitude <= 100
+						or (DetectMob(g))
+						or not Settings["Auto Soul Guitar"]
+					wait(1)
+				end
+			else
+				local R = DetectPartSpawnMob(g, true)
+				if R then
+					Instance.new("IntValue", R).Name = "Ignored"
+					repeat
+						wait()
+						toTarget(R.CFrame * CFrame.new(0, 60, 0))
+					until (R.Position - t.Character.HumanoidRootPart.Position).Magnitude <= 100
+						or (DetectMob(g))
+						or not Settings["Auto Soul Guitar"]
+					wait(1)
+				else
+					DeleteIgnoredMobSpawn()
+				end
+			end
+		else
+			game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer(m)
+		end
+	end
+end
+GetItemsSection.CreateToggle(
+	{ Title = "Auto Soul Guitar", Desc = nil, Default = Settings["Auto Soul Guitar"] or false },
+	function(g)
+		if g then
+			spawn(function()
+				while Settings["Auto Soul Guitar"] and (task.wait(0.1)) do
+					local R, R = pcall(function()
+						AutoSoulGuitar()
+					end)
+				end
+			end)
+		end
+		SaveSettings("Auto Soul Guitar", g)
+	end
+)
+StartGood = true
+function QuestGood3()
+	AllNPCS = {}
+	for g, g in pairs(game:GetService("Workspace").NPCs:GetChildren()) do
+		table.insert(AllNPCS, g)
+	end
+	for g, g in pairs(game:GetService("ReplicatedStorage").NPCs:GetChildren()) do
+		table.insert(AllNPCS, g)
+	end
+	for g, g in pairs(AllNPCS) do
+		if g.Name:match("Luxury Boat Dealer") then
+			t.Character.HumanoidRootPart.CFrame = g.HumanoidRootPart.CFrame
+			game:GetService("ReplicatedStorage").Remotes.CommF_
+				:InvokeServer(unpack({ [1] = "CDKQuest", [2] = "BoatQuest", [3] = g }))
+		end
+	end
+end
+function QuestGood4()
+	if
+		(game.Players.LocalPlayer.Character.HumanoidRootPart.Position - Vector3.new(
+			-5543.5327148438,
+			313.80062866211,
+			-2964.2585449219
+		)).magnitude > 1000
+	then
+		toTarget(CFrame.new(-5543.5327148438, 313.80062866211, -2964.2585449219))
+	else
+		local g = GetPirateRaid() or (GetPirateRaid(true))
+		if g then
+			repeat
+				task.wait()
+				equiptool(NameWeapon("Sword"))
+				sizepart(g)
+				ClickM1(g)
+				if Settings["Select Weapon"] == "Blox Fruit" then
+					toTarget(g.HumanoidRootPart.CFrame * CFrame.new(-7, 20, 0))
+				else
+					toTarget(g.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
+				end
+			until not IsMobAlive(g)
+		else
+			if
+				(Settings["Select Method Hop CDK1"] or {})["Hop Raid Castle [ Delay 20s Hop Because check Raids Castle ]"]
+			then
+				A.CreateNoti({
+					Title = "小猫hub",
+					Desc = "等待 20 秒检查海盗袭击，没有就换服",
+					ShowTime = 5,
+				})
+				local g = tick()
+				repeat
+					wait()
+				until GetPirateRaid() or (GetPirateRaid(true)) or tick() - g >= 20
+				if not (GetPirateRaid() or (GetPirateRaid(true))) then
+					SpecialHop("Raid Castle")
+				end
+			else
+				A.CreateNoti({ Title = "小猫hub", Desc = "等待海盗袭击", ShowTime = 5 })
+			end
+			wait(5)
+		end
+	end
+end
+function TourchGood5()
+	return if game:GetService("Workspace").Map.HeavenlyDimension.Torch1.ProximityPrompt.Enabled
+		then "1"
+		else if game:GetService("Workspace").Map.HeavenlyDimension.Torch2.ProximityPrompt.Enabled
+			then "2"
+			else if game:GetService("Workspace").Map.HeavenlyDimension.Torch3.ProximityPrompt.Enabled
+				then "3"
+				else nil
+end
+function DetectMobCDK()
+	for g, g in pairs(game.Workspace.Enemies:GetChildren()) do
+		if
+			g:IsA("Model")
+			and (g:FindFirstChild("Humanoid"))
+			and g.Humanoid.Health > 0
+			and t:DistanceFromCharacter(g.HumanoidRootPart.Position) < 300
+		then
+			return g
+		end
+	end
+end
+function DetectMobHell()
+	local g, R, m = next, game.Workspace.Enemies:GetChildren()
+	for l, l in g, R, m do
+		if
+			l:IsA("Model")
+			and (l:FindFirstChild("Humanoid"))
+			and l.Humanoid.Health > 0
+			and t:DistanceFromCharacter(l.HumanoidRootPart.Position) < 300
+		then
+			return l
+		end
+	end
+end
+function Questgood5()
+	if
+		(
+			game:GetService("Workspace")._WorldOrigin.Locations["Heavenly Dimension"].Position
+			- t.Character.HumanoidRootPart.Position
+		).Magnitude < 1000
+	then
+		if game:GetService("Workspace").Map.HeavenlyDimension.Exit.BrickColor == BrickColor.new("Cloudy grey") then
+			game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame =
+				game:GetService("Workspace").Map.HeavenlyDimension.Exit.CFrame
+			toTarget(game:GetService("Workspace").Map.HeavenlyDimension.Exit.CFrame)
+			return
+		end
+		if DetectMobCDK() then
+			repeat
+				task.wait()
+				local g = DetectMobHell()
+				sizepart(g)
+				equiptool(NameWeapon("Sword"))
+				toTarget(g.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
+				getgenv().ClickM1(g)
+			until not DetectMobCDK()
+		else
+			local g = TourchGood5()
+			if g then
+				repeat
+					task.wait()
+					if
+						(
+							t.Character.HumanoidRootPart.Position
+							- game:GetService("Workspace").Map.HeavenlyDimension["Torch" .. g].Position
+						).Magnitude > 5
+					then
+						toTarget(game:GetService("Workspace").Map.HeavenlyDimension["Torch" .. g].CFrame)
+					else
+						fireproximityprompt(
+							game:GetService("Workspace").Map.HeavenlyDimension["Torch" .. g].ProximityPrompt,
+							0
+						)
+						fireproximityprompt(
+							game:GetService("Workspace").Map.HeavenlyDimension["Torch" .. g].ProximityPrompt,
+							1
+						)
+					end
+				until DetectMobCDK()
+				t.Character.HumanoidRootPart.CFrame = t.Character.HumanoidRootPart.CFrame * CFrame.new(0, 50, 0)
+			end
+		end
+	elseif CheckNameBoss("Cake Queen") then
+		local g = CheckNameBoss("Cake Queen")
+		repeat
+			task.wait()
+			sizepart(g)
+			equiptool(NameWeapon("Sword"))
+			ClickM1(g)
+			if Settings["Select Weapon"] == "Blox Fruit" then
+				toTarget(g.HumanoidRootPart.CFrame * CFrame.new(-7, 20, 0))
+			else
+				toTarget(g.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
+			end
+		until not IsMobAlive(g) or not Settings["Auto CDK"]
+		TweenManager.CancelCurrent()
+	else
+		if Settings["Select Method Hop CDK1"] and Settings["Select Method Hop CDK1"]["Find Cake Queen"] then
+			A.CreateNoti({ Title = "小猫hub", Desc = "换服寻找大妈", ShowTime = 5 })
+			HopServer()
+		else
+			A.CreateNoti({ Title = "小猫hub", Desc = "等待大妈", ShowTime = 5 })
+		end
+		wait(5)
+	end
+end
+function QuestEvil3()
+	local g, R, m = next, game.workspace.Enemies:GetChildren()
+	local l
+	for S, S in g, R, m do
+		l = if S:IsA("Model")
+				and S.Name == "Marine Commodore"
+				and (S:FindFirstChild("HumanoidRootPart"))
+				and S.Humanoid.Health > 0
+			then S
+			else l
+	end
+	if not l then
+		GetPart = DetectPartSpawnMob("Marine Commodore")
+		toTarget(GetPart.CFrame * CFrame.new(0, 60, 0))
+	else
+		repeat
+			task.wait()
+			toTarget(l.HumanoidRootPart.CFrame * CFrame.new(0, 0, 3))
+		until t.Character.Humanoid.Health <= 0
+	end
+end
+function DetectMobPhaze()
+	local g, R, m = next, game.workspace.Enemies:GetChildren()
+	local l
+	for S, S in g, R, m do
+		l = if S:IsA("Model")
+				and (S:FindFirstChild("HumanoidRootPart"))
+				and (S:FindFirstChild("HazeESP"))
+				and (S:FindFirstChild("Humanoid"))
+				and S.Humanoid.Health > 0
+			then S
+			else l
+	end
+	return l
+end
+function checknearstpartmobspawn()
+	local g, R, m = next, game:GetService("Players").LocalPlayer.QuestHaze:GetChildren()
+	for l, l in g, R, m do
+		if l.Value > 0 then
+			return l.Name
+		end
+	end
+end
+function QuestEvil4()
+	if DetectMob(checknearstpartmobspawn()) then
+		local g = DetectMob(checknearstpartmobspawn())
+		repeat
+			task.wait()
+			sizepart(g)
+			BringMob(g)
+			equiptool(NameWeapon("Sword"))
+			ClickM1(g)
+			if Settings["Select Weapon"] == "Blox Fruit" then
+				toTarget(g.HumanoidRootPart.CFrame * CFrame.new(-7, 20, 0))
+			else
+				toTarget(g.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
+			end
+		until not g or not g.Parent or g.Humanoid.Health == 0
+	else
+		GetPart = DetectPartSpawnMob(checknearstpartmobspawn())
+		toTarget(GetPart.CFrame * CFrame.new(0, 15, 0))
+	end
+end
+function TourchEvil5()
+	return if game:GetService("Workspace").Map.HellDimension.Torch1.ProximityPrompt.Enabled
+		then "1"
+		else if game:GetService("Workspace").Map.HellDimension.Torch2.ProximityPrompt.Enabled
+			then "2"
+			else if game:GetService("Workspace").Map.HellDimension.Torch3.ProximityPrompt.Enabled then "3" else nil
+end
+function QuestEvil5()
+	if
+		(
+			game:GetService("Workspace")._WorldOrigin.Locations["Hell Dimension"].Position
+			- t.Character.HumanoidRootPart.Position
+		).Magnitude > 1000
+	then
+		if not CheckNameBoss("Soul Reaper") then
+			if not t.Character:FindFirstChild("Hallow Essence") and not t.Backpack:FindFirstChild("Hallow Essence") then
+				local g = DetectMob(e)
+				if g then
+					repeat
+						task.wait()
+						sizepart(g)
+						BringMob(g)
+						equiptool(NameWeapon("Sword"))
+						ClickM1(g)
+						if Settings["Select Weapon"] == "Blox Fruit" then
+							toTarget(g.HumanoidRootPart.CFrame * CFrame.new(-7, 20, 0))
+						else
+							toTarget(g.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
+						end
+					until not IsMobAlive(g) or not Settings["Auto CDK"]
+				elseif typeof(e) == "table" then
+					if #N >= #e then
+						N = {}
+						return
+					end
+					local g = DetectPartSpawnMob(DetectNameTablePart(e))
+					if g then
+						table.insert(N, DetectNameTablePart(e))
+						repeat
+							wait()
+							toTarget(g.CFrame * CFrame.new(0, 60, 0))
+						until (g.Position - t.Character.HumanoidRootPart.Position).Magnitude <= 100
+							or (DetectMob(e))
+							or not Settings["Auto CDK"]
+						wait(1)
+					end
+				else
+					local g = DetectPartSpawnMob(e, true)
+					if g then
+						Instance.new("IntValue", g).Name = "Ignored"
+						repeat
+							wait()
+							toTarget(g.CFrame * CFrame.new(0, 60, 0))
+						until (g.Position - t.Character.HumanoidRootPart.Position).Magnitude <= 100
+							or (DetectMob(e))
+							or not Settings["Auto CDK"]
+						wait(1)
+					else
+						DeleteIgnoredMobSpawn()
+					end
+				end
+			elseif
+				(
+					t.Character.HumanoidRootPart.Position
+					- game:GetService("Workspace").Map["Haunted Castle"].Summoner.Detection.Position
+				).Magnitude > 8
+			then
+				toTarget(game:GetService("Workspace").Map["Haunted Castle"].Summoner.Detection.CFrame)
+			else
+				equiptool("Hallow Essence", true)
+			end
+		else
+			local g = CheckNameBoss("Soul Reaper")
+			repeat
+				task.wait()
+				toTarget(g.HumanoidRootPart.CFrame * CFrame.new(0, 0, 3))
+			until t.Character.Humanoid.Health <= 0
+				or (
+						game:GetService("Workspace")._WorldOrigin.Locations["Hell Dimension"].Position
+						- t.Character.HumanoidRootPart.Position
+					).Magnitude
+					< 1000
+			TweenManager.CancelCurrent()
+			g = tick()
+			repeat
+				task.wait()
+			until tick() - g >= 5
+				or (
+						game:GetService("Workspace")._WorldOrigin.Locations["Hell Dimension"].Position
+						- t.Character.HumanoidRootPart.Position
+					).Magnitude
+					< 1000
+		end
+	else
+		if game:GetService("Workspace").Map.HellDimension.Exit.BrickColor == BrickColor.new("Olivine") then
+			game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame =
+				game:GetService("Workspace").Map.HellDimension.Exit.CFrame
+			toTarget(game:GetService("Workspace").Map.HellDimension.Exit.CFrame)
+			return
+		end
+		if DetectMobCDK() then
+			repeat
+				task.wait()
+				local g = DetectMobHell()
+				sizepart(g)
+				toTarget(g.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
+				equiptool(NameWeapon("Sword"))
+				getgenv().ClickM1(g)
+			until not DetectMobCDK()
+		else
+			local g = TourchEvil5()
+			if g then
+				repeat
+					task.wait()
+					if
+						(
+							t.Character.HumanoidRootPart.Position
+							- game:GetService("Workspace").Map.HellDimension["Torch" .. g].Position
+						).Magnitude > 5
+					then
+						toTarget(game:GetService("Workspace").Map.HellDimension["Torch" .. g].CFrame)
+					else
+						fireproximityprompt(
+							game:GetService("Workspace").Map.HellDimension["Torch" .. g].ProximityPrompt,
+							0
+						)
+						fireproximityprompt(
+							game:GetService("Workspace").Map.HellDimension["Torch" .. g].ProximityPrompt,
+							1
+						)
+					end
+				until DetectMobCDK()
+				t.Character.HumanoidRootPart.CFrame = t.Character.HumanoidRootPart.CFrame * CFrame.new(0, 50, 0)
+			end
+		end
+	end
+end
+function CheckMasterSword(g, R)
+	local m, l, S = next, B()
+	for I, I in m, l, S do
+		if I.Type == "Sword" and I.Name == g and I.Mastery >= R then
+			return true
+		end
+	end
+	return false
+end
+function GetCDK()
+	if not CheckItemInventory("Tushita") or not CheckItemInventory("Yama") then
+		A.CreateNoti({ Title = "小猫hub", Desc = "获得天宇和炎魔", ShowTime = 5 })
+		wait(5)
+		return
+	end
+	if CheckItemInventory("Tushita") and (CheckItemInventory("Yama")) then
+		if not CheckMasterSword("Yama", 350) or not CheckMasterSword("Tushita", 350) then
+			A.CreateNoti({ Title = "小猫hub", Desc = "精通已达到 350 以上", ShowTime = 5 })
+			wait(5)
+			return
+		end
+		if
+			not t.Character:FindFirstChild("Tushita")
+			and not t.Backpack:FindFirstChild("Tushita")
+			and not t.Character:FindFirstChild("Yama")
+			and not t.Backpack:FindFirstChild("Yama")
+		then
+			game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("LoadItem", "Tushita")
+			return
+		end
+		getgenv().Good = game.ReplicatedStorage.Remotes.CommF_:InvokeServer("CDKQuest", "Progress", "Good").Good
+		getgenv().Evil = game.ReplicatedStorage.Remotes.CommF_:InvokeServer("CDKQuest", "Progress", "Good").Evil
+		local g = if getgenv().Good == 4 and getgenv().Evil == 3
+			then "Pedestal2"
+			else if getgenv().Good == 3 and getgenv().Evil == 4 then "Pedestal1" else nil
+		if g then
+			if
+				(game:GetService("Workspace").Map.Turtle.Cursed[g].Position - t.Character.HumanoidRootPart.Position).Magnitude
+				< 10
+			then
+				fireproximityprompt(game:GetService("Workspace").Map.Turtle.Cursed[g].ProximityPrompt)
+			else
+				toTarget(game:GetService("Workspace").Map.Turtle.Cursed[g].CFrame)
+			end
+		end
+		if t.PlayerGui.Main.Dialogue.Visible then
+			game:GetService("VirtualUser"):Button1Down(Vector2.new(0, 0))
+			game:GetService("VirtualUser"):Button1Down(Vector2.new(0, 0))
+		end
+		if getgenv().Good == 4 and getgenv().Evil == 4 then
+			if
+				(
+					game:GetService("Workspace").Map.Turtle.Cursed.Pedestal3.Position
+					- t.Character.HumanoidRootPart.Position
+				).Magnitude > 10
+			then
+				toTarget(game:GetService("Workspace").Map.Turtle.Cursed.Pedestal3.CFrame)
+			elseif game:GetService("Workspace").Map.Turtle.Cursed.PlacedGem.Transparency == 0 then
+				if not game.Workspace.Enemies:FindFirstChild("Cursed Skeleton Boss") then
+					toTarget(CFrame.new(-12341.66796875, 603.3455810546875, -6550.6064453125))
+				else
+					local g, R, m = next, game.Workspace.Enemies:GetChildren()
+					for l, l in g, R, m do
+						if l:IsA("Model") and l.Name == "Cursed Skeleton Boss" and l.Humanoid.Health > 0 then
+							repeat
+								task.wait()
+								sizepart(l)
+								equiptool(NameWeapon("Sword"))
+								ClickM1(l)
+								if Settings["Select Weapon"] == "Blox Fruit" then
+									toTarget(l.HumanoidRootPart.CFrame * CFrame.new(-7, 20, 0))
+								else
+									toTarget(l.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
+								end
+							until not l or not l.Parent or l.Humanoid.Health <= 0
+						end
+					end
+				end
+			else
+				fireproximityprompt(game:GetService("Workspace").Map.Turtle.Cursed.Pedestal3.ProximityPrompt)
+			end
+		end
+		if getgenv().Good ~= 4 and getgenv().Good ~= -2 then
+			game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("CDKQuest", "StartTrial", "Good")
+			if getgenv().Good == -3 then
+				QuestGood3()
+			elseif getgenv().Good == -4 then
+				QuestGood4()
+			elseif getgenv().Good == -5 then
+				Questgood5()
+			end
+		else
+			game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("CDKQuest", "StartTrial", "Evil")
+			if getgenv().Evil == -3 then
+				QuestEvil3()
+			elseif getgenv().Evil == -4 then
+				QuestEvil4()
+			elseif getgenv().Evil == -5 then
+				spawn(function()
+					game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("Bones", "Buy", 1, 1)
+				end)
+				QuestEvil5()
+			end
+		end
+	end
+end
+MethodHopCDk = { ["Find Cake Queen"] = false, ["Hop Raid Castle [ Delay 20s Hop Because check Raids Castle ]"] = false }
+GetItemsSection.CreateDropdown(
+	{
+		Title = "Select Method Hop CDK1",
+		List = PrepareMultiSelectList(MethodHopCDk, Settings["Select Method Hop CDK1"]),
+		Search = true,
+		Selected = true,
+		Default = Settings["Select Method Hop CDK1"] or nil,
+	},
+	function(g, R)
+		SaveSettings("Select Method Hop CDK1", g, R)
+	end
+)
+GetItemsSection.CreateToggle({ Title = "Auto CDK", Desc = nil, Default = Settings["Auto CDK"] or false }, function(g)
+	if g then
+		spawn(function()
+			while Settings["Auto CDK"] and (task.wait(0.1)) do
+				local R, R = pcall(function()
+					GetCDK()
+				end)
+			end
+		end)
+	end
+	SaveSettings("Auto CDK", g)
+end)
+function GetYama()
+	if game.ReplicatedStorage.Remotes.CommF_:InvokeServer("EliteHunter", "Progress") < 30 then
+		local g = DetectEliteHunter()
+		if
+			not string.find(game.Players.LocalPlayer.PlayerGui.Main.Quest.Container.QuestTitle.Title.Text, g.Name)
+			or not game:GetService("Players").LocalPlayer.PlayerGui.Main.Quest.Visible
+		then
+			game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("AbandonQuest")
+			game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("EliteHunter")
+		else
+			repeat
+				task.wait()
+				sizepart(g)
+				if Settings["Select Weapon"] == "Blox Fruit" then
+					toTarget(g.HumanoidRootPart.CFrame * CFrame.new(-7, 20, 0))
+				else
+					toTarget(g.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
+				end
+				UsedualFlock()
+				ClickM1(g)
+			until not IsMobAlive(g) or not Settings["Auto Yama"]
+		end
+	else
+		if
+			not game.Workspace.Map:FindFirstChild("Waterfall")
+			or not game.Workspace.Map.Waterfall:FindFirstChild("SealedKatana")
+		then
+			toTarget((CFrame.new(5251.900390625, 17.18115234375, 453.6025390625)))
+			return
+		end
+		if
+			(game.Workspace.Map.Waterfall.SealedKatana.WorldPivot.Position - t.Character.HumanoidRootPart.Position).Magnitude
+			> 50
+		then
+			toTarget(game.Workspace.Map.Waterfall.SealedKatana.WorldPivot)
+		elseif game.Workspace.Enemies:FindFirstChild("Ghost") then
+			local g = DetectMob("Ghost")
+			if g then
+				repeat
+					task.wait()
+					sizepart(g)
+					BringMob(g)
+					UsedualFlock()
+					ClickM1(g)
+					if Settings["Select Weapon"] == "Blox Fruit" then
+						toTarget(g.HumanoidRootPart.CFrame * CFrame.new(-7, 20, 0))
+					else
+						toTarget(g.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
+					end
+				until not IsMobAlive(g) or not Settings["Auto Yama"]
+			end
+		else
+			fireclickdetector(workspace.Map.Waterfall.SealedKatana.Hitbox.ClickDetector)
+		end
+	end
+end
+GetItemsSection.CreateToggle({ Title = "Auto Yama", Desc = nil, Default = Settings["Auto Yama"] or false }, function(g)
+	if g then
+		spawn(function()
+			while Settings["Auto Yama"] and (task.wait(0.1)) do
+				local R, R = pcall(function()
+					GetYama()
+				end)
+			end
+		end)
+	end
+	SaveSettings("Auto Yama", g)
+end)
+function checkTorch()
+	local g, R, m, l =
+		if not game:GetService("Workspace").Map.Turtle.QuestTorches.Torch1.Particles.Main.Enabled
+			then "1"
+			else if not game:GetService("Workspace").Map.Turtle.QuestTorches.Torch2.Particles.Main.Enabled
+				then "2"
+				else if not game:GetService("Workspace").Map.Turtle.QuestTorches.Torch3.Particles.Main.Enabled
+					then "3"
+					else if not game:GetService("Workspace").Map.Turtle.QuestTorches.Torch4.Particles.Main.Enabled
+						then "4"
+						else if not game:GetService("Workspace").Map.Turtle.QuestTorches.Torch5.Particles.Main.Enabled
+							then "5"
+							else nil,
+		next,
+		game:GetService("Workspace").Map.Turtle.QuestTorches:GetChildren()
+	for S, S in R, m, l do
+		if S:IsA("MeshPart") and (string.find(S.Name, g)) and not S.Particles.Main.Enabled then
+			return S
+		end
+	end
+end
+function GetHitBoxTouch()
+	local g = workspace.Map:FindFirstChild("Waterfall")
+		and (game.Workspace.Map.Waterfall:FindFirstChild("IslandModel"))
+		and (workspace.Map.Waterfall.IslandModel:FindFirstChild("Hitbox", true))
+	if g then
+		return g
+	end
+	local g, R, m = next, getnilinstances()
+	for l, l in g, R, m do
+		if l.Name == "Hitbox" then
+			if (l.Position - Vector3.new(5713.53759765625, 38.38311767578125, 255.2017059326172)).Magnitude == 0 then
+				return l
+			end
+		end
+	end
+end
+function GetTushita()
+	local g = game.ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("CommF_")
+	if g:InvokeServer("TushitaProgress").OpenedDoor then
+		if CheckNameBoss("Longma") then
+			local R = CheckNameBoss("Longma")
+			if R then
+				repeat
+					task.wait()
+					sizepart(R)
+					if Settings["Select Weapon"] == "Blox Fruit" then
+						toTarget(R.HumanoidRootPart.CFrame * CFrame.new(-7, 20, 0))
+					else
+						toTarget(R.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
+					end
+					UsedualFlock()
+					ClickM1(R)
+				until not IsMobAlive(R) or not Settings["Auto Tushita"]
+			end
+		end
+	else
+		local R = GetHitBoxTouch()
+		if not R then
+			toTarget((CFrame.new(5677.541015625, 28.533447265625, 357.9483642578125)))
+			return
+		end
+		if R:FindFirstChild("TouchInterest") then
+			if not t.Character:FindFirstChild("Holy Torch") and not t.Backpack:FindFirstChild("Holy Torch") then
+				toTarget(R.CFrame)
+			else
+				equiptool("Holy Torch")
+				if checkTorch() then
+					for R = 1, 5, 1 do
+						g:InvokeServer("TushitaProgress", "Torch", R)
+					end
+					wait(2)
+				end
+			end
+		else
+			A.CreateNoti({ Title = "小猫hub", Desc = "Rip Indra 没有刷新", ShowTime = 5 })
+			wait(5)
+		end
+	end
+end
+GetItemsSection.CreateToggle(
+	{ Title = "Auto Tushita", Desc = nil, Default = Settings["Auto Tushita"] or false },
+	function(g)
+		if g then
+			spawn(function()
+				while Settings["Auto Tushita"] and (task.wait()) do
+					local R, R = pcall(function()
+						GetTushita()
+					end)
+				end
+			end)
+		end
+		SaveSettings("Auto Tushita", g)
+	end
+)
+GetItemsSection.CreateToggle({ Title = "Auto TTK", Desc = nil, Default = Settings["Auto TTK"] or false }, function(g)
+	if g then
+		spawn(function()
+			while Settings["Auto TTK"] and (task.wait(0.1)) do
+				pcall(function()
+					if not CheckMasterSword("Oroshi", 300) then
+						if not DetectItemPlr("Oroshi") then
+							game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("LoadItem", "Oroshi")
+						end
+					elseif not CheckMasterSword("Saishi", 300) then
+						if not DetectItemPlr("Saishi") then
+							game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("LoadItem", "Saishi")
+						end
+					elseif not CheckMasterSword("Shizu", 300) then
+						if not DetectItemPlr("Shizu") then
+							game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("LoadItem", "Shizu")
+						end
+					elseif not DetectItemPlr("True Triple Katana") then
+						game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("MysteriousMan", "2")
+						game:GetService("ReplicatedStorage").Remotes.CommF_
+							:InvokeServer("LoadItem", "True Triple Katana")
+					end
+					local R = DetectMob(e)
+					if R then
+						repeat
+							task.wait()
+							sizepart(R)
+							BringMob(R)
+							equiptool(NameWeapon("Sword"))
+							ClickM1(R)
+							if Settings["Select Weapon"] == "Blox Fruit" then
+								toTarget(R.HumanoidRootPart.CFrame * CFrame.new(-7, 20, 0))
+							else
+								toTarget(R.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
+							end
+						until not IsMobAlive(R) or not Settings["Auto TTK"]
+					elseif typeof(e) == "table" then
+						if #N >= #e then
+							N = {}
+							return
+						end
+						local R = DetectPartSpawnMob(DetectNameTablePart(e))
+						if R then
+							table.insert(N, DetectNameTablePart(e))
+							repeat
+								wait()
+								toTarget(R.CFrame * CFrame.new(0, 60, 0))
+							until (R.Position - t.Character.HumanoidRootPart.Position).Magnitude <= 100
+								or (DetectMob(e))
+								or not Settings["Auto TTK"]
+							wait(1)
+						end
+					else
+						local R = DetectPartSpawnMob(e, true)
+						if R then
+							Instance.new("IntValue", R).Name = "Ignored"
+							repeat
+								wait()
+								toTarget(R.CFrame * CFrame.new(0, 60, 0))
+							until (R.Position - t.Character.HumanoidRootPart.Position).Magnitude <= 100
+								or (DetectMob(e))
+								or not Settings["Auto TTK"]
+							wait(1)
+						else
+							DeleteIgnoredMobSpawn()
+						end
+					end
+				end)
+			end
+		end)
+	end
+	SaveSettings("Auto TTK", g)
+end)
+function doorcup()
+	local g, R, m = next, game:GetService("Workspace").Map.Desert.Burn:GetChildren()
+	for l, l in g, R, m do
+		if l:IsA("Part") and not l.CanCollide then
+			return true
+		end
+	end
+	return false
+end
+function doorsaber()
+	local g, R, m = next, game:GetService("Workspace").Map.Jungle.Final:GetChildren()
+	for l, l in g, R, m do
+		if l:IsA("Part") and not l.CanCollide then
+			return true
+		end
+	end
+	return false
+end
+function doortourch()
+	local g, R, m = next, game:GetService("Workspace").Map.Jungle.QuestPlates:GetChildren()
+	for l, l in g, R, m do
+		if l:IsA("Model") then
+			if l.Button:FindFirstChild("TouchInterest") then
+				return l
+			end
+		end
+	end
+end
+function SaberSword()
+	if t.Data.Level.Value >= 200 then
+		if not doorsaber() then
+			if game:GetService("Workspace").Map.Jungle.QuestPlates.Door.CanCollide then
+				toTarget(doortourch().Button.CFrame)
+			elseif doorcup() then
+				if
+					game.ReplicatedStorage.Remotes.CommF_:InvokeServer("ProQuestProgress", "RichSon") ~= 0
+					and game.ReplicatedStorage.Remotes.CommF_:InvokeServer("ProQuestProgress", "RichSon") ~= 1
+				then
+					if not t.Character:FindFirstChild("Cup") and not t.Backpack:FindFirstChild("Cup") then
+						if
+							(t.Character.HumanoidRootPart.Position - CFrame.new(
+								1112.46521,
+								4.92147732,
+								4364.55469,
+								-0.743286014,
+								-4.82822775E-11,
+								-0.668973804,
+								4.62103383E-10,
+								1,
+								-5.85609283E-10,
+								0.668973804,
+								-7.444102E-10,
+								-0.743286014
+							).Position).Magnitude < 5
+						then
+							toTarget(
+								CFrame.new(
+									1113.66992,
+									7.5484705,
+									4365.27832,
+									-0.78613919,
+									-2.19578524E-8,
+									-0.618049502,
+									1.02977182E-9,
+									1,
+									-3.68374984E-8,
+									0.618049502,
+									-2.95958493E-8,
+									-0.78613919
+								)
+							)
+							firetouchinterest(
+								game:GetService("Workspace").Map.Desert.Cup,
+								game.Players.LocalPlayer.Character.HumanoidRootPart,
+								0
+							)
+							firetouchinterest(
+								game:GetService("Workspace").Map.Desert.Cup,
+								game.Players.LocalPlayer.Character.HumanoidRootPart,
+								1
+							)
+							return
+						end
+						toTarget(
+							CFrame.new(
+								1112.46521,
+								4.92147732,
+								4364.55469,
+								-0.743286014,
+								-4.82822775E-11,
+								-0.668973804,
+								4.62103383E-10,
+								1,
+								-5.85609283E-10,
+								0.668973804,
+								-7.444102E-10,
+								-0.743286014
+							)
+						)
+					else
+						equiptool("Cup")
+						if
+							t.Backpack:FindFirstChild("Cup")
+								and (t.Backpack.Cup.Handle:FindFirstChild("TouchInterest"))
+							or t.Character:FindFirstChild("Cup")
+								and (t.Character.Cup.Handle:FindFirstChild("TouchInterest"))
+						then
+							toTarget(
+								CFrame.new(
+									1395.77307,
+									37.4733238,
+									-1324.34631,
+									-0.999978602,
+									-6.53588605E-9,
+									0.00654155109,
+									-6.57083277E-9,
+									1,
+									-5.32077493E-9,
+									-0.00654155109,
+									-5.3636442E-9,
+									-0.999978602
+								)
+							)
+						elseif
+							t.Backpack:FindFirstChild("Cup")
+								and not t.Backpack.Cup.Handle:FindFirstChild("TouchInterest")
+							or t.Character:FindFirstChild("Cup")
+								and not t.Character.Cup.Handle:FindFirstChild("TouchInterest")
+						then
+							if
+								(t.Character.HumanoidRootPart.Position - Vector3.new(
+									1457.8768310547,
+									88.377502441406,
+									-1390.6892089844
+								)).Magnitude > 8
+							then
+								toTarget(CFrame.new(1457.8768310547, 88.377502441406, -1390.6892089844))
+							else
+								game:GetService("ReplicatedStorage").Remotes.CommF_
+									:InvokeServer("ProQuestProgress", "SickMan")
+							end
+						end
+					end
+				elseif game.ReplicatedStorage.Remotes.CommF_:InvokeServer("ProQuestProgress", "RichSon") == 0 then
+					local g = CheckNameBoss("Mob Leader")
+					if g then
+						repeat
+							task.wait()
+							sizepart(g)
+							if Settings["Select Weapon"] == "Blox Fruit" then
+								toTarget(g.HumanoidRootPart.CFrame * CFrame.new(-7, 20, 0))
+							else
+								toTarget(g.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
+							end
+							UsedualFlock()
+							ClickM1(g)
+						until not IsMobAlive(g) or not Settings["Auto Saber"]
+					end
+				elseif game.ReplicatedStorage.Remotes.CommF_:InvokeServer("ProQuestProgress", "RichSon") == 1 then
+					if not t.Character:FindFirstChild("Relic") and not t.Backpack:FindFirstChild("Relic") then
+						if
+							(t.Character.HumanoidRootPart.Position - CFrame.new(
+								-1404.07996,
+								29.8520069,
+								5.26677656,
+								0.888123989,
+								-4.0340602E-9,
+								0.459603906,
+								7.5884703E-9,
+								1,
+								-5.8864642E-9,
+								-0.459603906,
+								8.71560069E-9,
+								0.888123989
+							)).Magnitude > 8
+						then
+							toTarget(
+								CFrame.new(
+									-1404.07996,
+									29.8520069,
+									5.26677656,
+									0.888123989,
+									-4.0340602E-9,
+									0.459603906,
+									7.5884703E-9,
+									1,
+									-5.8864642E-9,
+									-0.459603906,
+									8.71560069E-9,
+									0.888123989
+								)
+							)
+						else
+							game.ReplicatedStorage.Remotes.CommF_:InvokeServer("ProQuestProgress", "RichSon")
+						end
+					else
+						equiptool("Relic")
+						toTarget(CFrame.new(-1405.3677978516, 29.977333068848, 4.5685839653015))
+					end
+				end
+			elseif not t.Character:FindFirstChild("Torch") and not t.Backpack:FindFirstChild("Torch") then
+				toTarget(game:GetService("Workspace").Map.Jungle.Torch.CFrame)
+			else
+				equiptool("Torch")
+				if
+					(t.Character.HumanoidRootPart.Position - CFrame.new(
+						1115.23499,
+						4.92147732,
+						4349.36963,
+						-0.670654476,
+						-2.18307523E-8,
+						0.74176991,
+						-9.06980624E-9,
+						1,
+						2.1230365E-8,
+						-0.74176991,
+						7.51052998E-9,
+						-0.670654476
+					).Position).Magnitude < 5
+				then
+					toTarget(
+						CFrame.new(
+							1114.59863,
+							4.92147732,
+							4350.64258,
+							-0.508235395,
+							1.00975717E-9,
+							0.861218214,
+							7.77848985E-9,
+							1,
+							3.41788708E-9,
+							-0.861218214,
+							8.43606784E-9,
+							-0.508235395
+						)
+					)
+					firetouchinterest(
+						game.Players.LocalPlayer.Character.Torch.Handle,
+						game:GetService("Workspace").Map.Desert.Burn.Fire,
+						0
+					)
+					firetouchinterest(
+						game.Players.LocalPlayer.Character.Torch.Handle,
+						game:GetService("Workspace").Map.Desert.Burn.Fire,
+						1
+					)
+					return
+				end
+				toTarget(
+					CFrame.new(
+						1115.23499,
+						4.92147732,
+						4349.36963,
+						-0.670654476,
+						-2.18307523E-8,
+						0.74176991,
+						-9.06980624E-9,
+						1,
+						2.1230365E-8,
+						-0.74176991,
+						7.51052998E-9,
+						-0.670654476
+					)
+				)
+			end
+		else
+			local g = CheckNameBoss("Saber Expert")
+			if g then
+				repeat
+					task.wait()
+					sizepart(g)
+					if Settings["Select Weapon"] == "Blox Fruit" then
+						toTarget(g.HumanoidRootPart.CFrame * CFrame.new(-7, 20, 0))
+					else
+						toTarget(g.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
+					end
+					UsedualFlock()
+					ClickM1(g)
+				until not IsMobAlive(g) or not Settings["Auto Saber"]
+			end
+		end
+	end
+end
+GetItemsSection.CreateToggle(
+	{ Title = "Auto Saber", Desc = nil, Default = Settings["Auto Saber"] or false },
+	function(g)
+		if g then
+			spawn(function()
+				while Settings["Auto Saber"] and (task.wait(0.1)) do
+					pcall(function()
+						SaberSword()
+					end)
+				end
+			end)
+		end
+		SaveSettings("Auto Saber", g)
+	end
+)
+function autoCraftSharkAnchor()
+	if CheckItemInventory("Shark Anchor") then
+		A.CreateNoti({ Title = "小猫hub", Desc = "已完成船锚", ShowTime = 5 })
+		wait(5)
+		return
+	end
+	if not CheckItemInventory("Monster Magnet") then
+		if
+			not CheckItemInventory("Shark Tooth Necklace")
+			and (CheckCountItem("Mutant Tooth", 1))
+			and (CheckCountItem("Shark Tooth", 5))
+		then
+			game:GetService("ReplicatedStorage").Modules.Net
+				:FindFirstChild("RF/Craft")
+				:InvokeServer(unpack({ [1] = "Craft", [2] = "ToothNecklace", [3] = 1, [4] = {} }))
+		elseif
+			not CheckItemInventory("Terror Jaw")
+			and (CheckCountItem("Mutant Tooth", 2))
+			and (CheckCountItem("Shark Tooth", 5))
+			and (CheckCountItem("Terror Eyes", 1))
+			and (CheckCountItem("Fool's Gold", 10))
+		then
+			game:GetService("ReplicatedStorage").Modules.Net
+				:FindFirstChild("RF/Craft")
+				:InvokeServer(unpack({ [1] = "Craft", [2] = "TerrorJaw", [3] = 1, [4] = {} }))
+		elseif
+			CheckItemInventory("Shark Tooth Necklace")
+			and (CheckItemInventory("Terror Jaw"))
+			and (CheckCountItem("Terror Eyes", 2))
+			and (CheckCountItem("Shark Tooth", 10))
+			and (CheckCountItem("Electric Wing", 10))
+			and (CheckCountItem("Fool's Gold", 20))
+		then
+			game:GetService("ReplicatedStorage").Modules.Net
+				:FindFirstChild("RF/Craft")
+				:InvokeServer(unpack({ [1] = "Craft", [2] = "SharkAnchor", [3] = 1, [4] = {} }))
+		end
+	end
+end
+GetItemsSection.CreateToggle(
+	{ Title = "Auto Craft Item Shark Anchor", Desc = nil, Default = Settings["Auto Craft Item Shark Anchor"] or false },
+	function(g)
+		if g then
+			spawn(function()
+				while Settings["Auto Craft Item Shark Anchor"] and (wait(0.1)) do
+					pcall(function()
+						autoCraftSharkAnchor()
+					end)
+				end
+			end)
+		end
+		SaveSettings("Auto Craft Item Shark Anchor", g)
+	end
+)
+function AutoYorumini()
+	if CheckItemInventory("Dark Dagger") then
+		A.CreateNoti({ Title = "小猫hub", Desc = "你已经有小黑刀了", ShowTime = 5 })
+		return
+	end
+	local g = CheckNameBoss("rip_indra True Form")
+	if g then
+		repeat
+			task.wait()
+			sizepart(g)
+			if Settings["Select Weapon"] == "Blox Fruit" then
+				toTarget(g.HumanoidRootPart.CFrame * CFrame.new(-7, 20, 0))
+			else
+				toTarget(g.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
+			end
+			UsedualFlock()
+			ClickM1(g)
+		until not IsMobAlive(g) or not Settings["Auto Yoru Mini"]
+	elseif not DetectItemPlr("God's Chalice") then
+		elitehunter = DetectEliteHunter()
+		if elitehunter then
+			local g = elitehunter
+			if g then
+				if
+					not string.find(
+						game.Players.LocalPlayer.PlayerGui.Main.Quest.Container.QuestTitle.Title.Text,
+						g.Name
+					) or not game:GetService("Players").LocalPlayer.PlayerGui.Main.Quest.Visible
+				then
+					game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("AbandonQuest")
+					game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("EliteHunter")
+				else
+					repeat
+						task.wait()
+						sizepart(g)
+						if Settings["Select Weapon"] == "Blox Fruit" then
+							toTarget(g.HumanoidRootPart.CFrame * CFrame.new(-7, 20, 0))
+						else
+							toTarget(g.HumanoidRootPart.CFrame * CFrame.new(7, 20, 0))
+						end
+						UsedualFlock()
+						ClickM1(g)
+					until not IsMobAlive(g) or not Settings["Auto Yoru Mini"]
+				end
+			end
+		else
+			local g = Settings["Value Collect Chest to Hop"] or 20
+			if f and f >= g and Settings["Auto Yoru Mini (Hop Server)"] then
+				HopServer()
+				return
+			end
+			g = GetNearestChest()
+			if g then
+				f += 1
+				local R
+				repeat
+					task.wait()
+					if (game.Players.LocalPlayer.Character.HumanoidRootPart.Position - g.Position).Magnitude <= 5 then
+						if not R then
+							R = (tick())
+						elseif tick() - R >= 5 then
+							Instance.new("IntValue", g).Name = "Ignored"
+							wait(0.5)
+						end
+						game:GetService("VirtualInputManager"):SendKeyEvent(true, "Space", false, game)
+						wait()
+						game:GetService("VirtualInputManager"):SendKeyEvent(false, "Space", false, game)
+						TweenManager.CancelCurrent()
+					end
+					toTarget(g.CFrame, true)
+				until not g
+					or not g.Parent
+					or not Settings["Auto Yoru Mini"]
+					or (g:GetAttribute("IsDisabled"))
+					or (g:FindFirstChild("Ignored"))
+					or not g:FindFirstChild("TouchInterest")
+			else
+				local g = PathFindChest()
+				if g then
+					toTarget(g.Part.CFrame)
+					if
+						(g.Part.Position - t.Character.HumanoidRootPart.Position).Magnitude <= 100
+						or (GetNearestChest())
+					then
+						Instance.new("IntValue", g).Name = "Ignored"
+					end
+				else
+					for g, g in pairs(game:GetService("Workspace")._WorldOrigin.PlayerSpawns.Pirates:GetChildren()) do
+						if g:FindFirstChild("Ignored") then
+							g:FindFirstChild("Ignored"):Destroy()
+						end
+					end
+				end
+			end
+		end
+	else
+		f = Settings["Value Collect Chest to Hop"] or 20
+		if not IsMisisngLegHaki() and (DetectButtons()) then
+			TouchPadHaki()
+		elseif not DetectButtons() then
+			equiptool("God's Chalice")
+			toTarget(game:GetService("Workspace").Map["Boat Castle"].Summoner.Detection.CFrame)
+		end
+	end
+end
+GetItemsSection.CreateToggle(
+	{
+		Title = "Auto Yoru Mini",
+		Desc = "u need have 3 haki legendary,\10it will auto chest, kill Elite Hunter Find Chalice,\10Summon And Kill Rip Indra",
+		Default = Settings["Auto Yoru Mini"] or false,
+	},
+	function(g)
+		if g then
+			spawn(function()
+				while Settings["Auto Yoru Mini"] and (wait(0.1)) do
+					pcall(function()
+						AutoYorumini()
+					end)
+				end
+			end)
+		end
+		SaveSettings("Auto Yoru Mini", g)
+	end
+)
+GetItemsSection.CreateToggle(
+	{
+		Title = "Auto Yoru Mini (Hop Server)",
+		Desc = "u can change value hop chest in Tab Farming Other",
+		Default = Settings["Auto Yoru Mini"] or false,
+	},
+	function(g)
+		SaveSettings("Auto Yoru Mini (Hop Server)", g)
+	end
+)
+]=====]
+		local fn, compileErr = loadFn(DEV_SRC, "=获得物品")
+		if not fn then
+			warn("[WindowUI] 获得物品: compile error: " .. tostring(compileErr))
+			showToast("获得物品: 代码加载失败")
+			return
+		end
+		local base = getfenv(fn)
+		local env = setmetatable({}, {
+			__index = function(_, k)
+				local v = env_values[k]
+				if v ~= nil then return v end
+				return base[k]
+			end,
+		})
+		envTable = env
+		setfenv(fn, env)
+		local ok, err = pcall(fn)
+		if not ok then
+			warn("[WindowUI] 获得物品: " .. tostring(err))
+			showToast("获得物品: 加载出错")
+		end
+	end)()
 
 end
 
@@ -6425,6 +9341,10 @@ local function newEspGroup(filter, color)
 end
 
 local selectedPlayer = nil
+shared.WindowUI_selListeners = {} -- other pages (传送) that show the same selected player: called after every change
+shared.WindowUI_fireSel = function()
+	for _, f in ipairs(shared.WindowUI_selListeners) do pcall(f) end
+end
 local espAll = newEspGroup(function(plr) return plr ~= player end, Color3.fromRGB(255, 60, 60))
 local espSel = newEspGroup(function(plr) return plr == selectedPlayer end, Color3.fromRGB(255, 210, 60))
 
@@ -6478,6 +9398,7 @@ local function rebuildPlayerList()
 				espSel.refresh()
 				rebuildPlayerList()
 				playerList.Visible = false
+				shared.WindowUI_fireSel()
 			end)
 		end
 	end
@@ -6512,6 +9433,7 @@ Players.PlayerRemoving:Connect(function(plr)
 		selectedPlayer = nil
 		updateSelectText()
 		espSel.refresh()
+		shared.WindowUI_fireSel()
 	end
 	task.delay(0.2, rebuildPlayerList) -- wait until the leaving player is really gone
 end)
@@ -6526,7 +9448,190 @@ end)
 
 addToggle(espPage, "透视全部玩家", false, espAll.set)
 
--- ===== 商店 page (from the Shop of devaurorabananacat): Misc buttons / Fighting / Abilities. Only in the 发育 game ids =====
+-- the selected player is shared with the 传送 page (same list, same choice)
+shared.WindowUI_getSelected = function() return selectedPlayer end
+shared.WindowUI_selectPlayer = function(plr) -- nil = unselect
+	selectedPlayer = plr
+	updateSelectText()
+	espSel.refresh()
+	rebuildPlayerList()
+	shared.WindowUI_fireSel()
+end
+
+-- ===== 玩家 > 传送 page: 传送到一海 / 二海 / 三海, then the server's player list (the same choice as the 透视 list) =====
+-- Tapping a player only SELECTS him (same choice as on the 透视 page). The 传送到选择的玩家 switch below starts the flight:
+-- fly to the selected player at FLY_SPEED, then circle around him until the switch is turned off.
+;(function() -- own function = own local limit (the main chunk is almost full)
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	local page = makePage("传送")
+	shared.WindowUI_nav.add("玩家", page, "传送")
+
+	-- ----- the three sea buttons (Blox Fruits only) -----
+	if isFarmGame then
+		local function travel(arg)
+			local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+			local cf = remotes and remotes:FindFirstChild("CommF_")
+			if not cf then showToast("找不到 CommF_") return end
+			local ok, err = pcall(function() return cf:InvokeServer(arg) end)
+			if not ok then warn("[WindowUI] 传送 remote failed: " .. tostring(err)) end
+		end
+		addButton(page, "传送到一海", function() travel("TravelMain") end)
+		addButton(page, "传送到二海", function() travel("TravelDressrosa") end)
+		addButton(page, "传送到三海", function() travel("TravelZou") end)
+	end
+
+	-- ----- the flight: fly to the selected player at FLY_SPEED, then circle around him (own flight, works in every game) -----
+	local FLY_SPEED = 190   -- studs per second
+	local ORBIT_RADIUS = 12 -- studs from the player while circling
+	local ORBIT_TURN = 2.5  -- radians per second (about 30 studs/s on the circle)
+	local ORBIT_HEIGHT = 3  -- studs above the player
+	local flyConn, flySet = nil, nil
+
+	local function stopFlight()
+		if flyConn then flyConn:Disconnect() flyConn = nil end
+		if setNoclipSwitch then setNoclipSwitch(false) end
+		local fw = shared.WindowUI_flyWater
+		if fw then fw.release("tp") end
+	end
+
+	local function startFlight()
+		stopFlight()
+		local sel = shared.WindowUI_getSelected()
+		if not sel or not sel.Parent then
+			showToast("先选择一个玩家")
+			if flySet then flySet(false) end
+			return
+		end
+		-- the mover (发育 / 打Boss / ...) would fight this flight: stop its jobs and let go of it
+		if shared.WindowUI_stopAllJobs then pcall(shared.WindowUI_stopAllJobs) end
+		local mover = shared.WindowUI_mover
+		if mover then mover.target = nil mover.arrived = false end
+		if setNoclipSwitch then setNoclipSwitch(true) end -- fly through walls
+		local fw = shared.WindowUI_flyWater
+		if fw then fw.acquire("tp") end -- 水上行走 on while flying
+		showToast("传送: 飞向 " .. sel.DisplayName)
+
+		local angle, startedAround = nil, nil
+		local circling = false
+		flyConn = RunService.Heartbeat:Connect(function(dt)
+			local target = shared.WindowUI_getSelected()
+			if not target or not target.Parent then
+				showToast("传送: 选择的玩家不在了，已停止")
+				if flySet then flySet(false) end
+				return
+			end
+			local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+			local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+			local hrp = target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+			if not root or not hrp or not hum or hum.Health <= 0 then return end -- (dead / loading: wait)
+			if startedAround ~= target then -- first frame, or the selection changed: start from where we are
+				startedAround = target
+				circling = false
+				local off = root.Position - hrp.Position
+				angle = math.atan2(off.Z, off.X)
+			end
+			if circling then angle += ORBIT_TURN * dt end
+			local goal = hrp.Position + Vector3.new(math.cos(angle) * ORBIT_RADIUS, ORBIT_HEIGHT, math.sin(angle) * ORBIT_RADIUS)
+			local delta = goal - root.Position
+			local step = FLY_SPEED * dt
+			local pos
+			if delta.Magnitude <= step then
+				pos = goal
+				circling = true -- arrived: from now on keep circling
+			else
+				pos = root.Position + delta.Unit * step
+			end
+			-- face the player while flying / circling
+			root.CFrame = CFrame.lookAt(pos, Vector3.new(hrp.Position.X, pos.Y, hrp.Position.Z))
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+		end)
+	end
+
+	-- ----- the list: the same button / list / colours as on the 透视 page, and the same selected player -----
+	local selBtn
+	local list = Instance.new("Frame")
+	list.Name = "TeleportPlayerList"
+	list.Size = UDim2.new(1, 0, 0, 0)
+	list.AutomaticSize = Enum.AutomaticSize.Y
+	list.BackgroundTransparency = 1
+	list.Visible = false
+	local listLayout = Instance.new("UIListLayout")
+	listLayout.Padding = UDim.new(0, 6)
+	listLayout.SortOrder = Enum.SortOrder.Name
+	listLayout.Parent = list
+
+	local function updateText()
+		local sel = shared.WindowUI_getSelected()
+		selBtn.Text = "选择玩家: " .. (sel and sel.DisplayName or "未选择")
+	end
+
+	local function rebuild()
+		for _, c in ipairs(list:GetChildren()) do
+			if c:IsA("TextButton") or c:IsA("TextLabel") then c:Destroy() end
+		end
+		local sel = shared.WindowUI_getSelected()
+		local count = 0
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr ~= player then
+				count += 1
+				local item = Instance.new("TextButton")
+				item.Name = string.lower(plr.DisplayName) .. "_" .. plr.UserId
+				item.Size = UDim2.new(1, 0, 0, 32)
+				item.BackgroundColor3 = (plr == sel) and Color3.fromRGB(50, 160, 90) or Color3.fromRGB(70, 70, 86)
+				item.Text = plr.DisplayName .. "  (@" .. plr.Name .. ")"
+				item.Font = Enum.Font.GothamMedium
+				item.TextSize = 14
+				item.TextColor3 = Color3.fromRGB(255, 255, 255)
+				item.TextTruncate = Enum.TextTruncate.AtEnd
+				item.Parent = list
+				round(item, 16)
+				glass(item, 0.45, 0.45, 0.78)
+				liquidClick(item, 16)
+				onClick(item, function()
+					if shared.WindowUI_getSelected() == plr then
+						shared.WindowUI_selectPlayer(nil) -- tap again to unselect
+					else
+						shared.WindowUI_selectPlayer(plr) -- also moves the choice on the 透视 page (the flight is the switch below)
+					end
+					list.Visible = false
+				end)
+			end
+		end
+		if count == 0 then
+			local empty = Instance.new("TextLabel")
+			empty.Name = "~empty"
+			empty.Size = UDim2.new(1, 0, 0, 28)
+			empty.BackgroundTransparency = 1
+			empty.Text = "服务器里没有其他玩家"
+			empty.Font = Enum.Font.GothamMedium
+			empty.TextSize = 14
+			empty.TextColor3 = Color3.fromRGB(215, 215, 225)
+			empty.Parent = list
+		end
+	end
+
+	selBtn = addButton(page, "选择玩家: 未选择", function()
+		if not list.Visible then rebuild() end
+		list.Visible = not list.Visible
+	end)
+	list.Parent = page
+	list.LayoutOrder = #page:GetChildren()
+	local _, setFly = addToggle(page, "传送到选择的玩家", false, function(state)
+		if state then startFlight() else stopFlight() end
+	end)
+	flySet = setFly
+
+	-- stay in step with the 透视 list: a change there (or somebody joining / leaving) updates this one
+	local sl = shared.WindowUI_selListeners
+	sl[#sl + 1] = function() updateText() rebuild() end
+	Players.PlayerAdded:Connect(function() task.defer(rebuild) end)
+	Players.PlayerRemoving:Connect(function() task.delay(0.2, rebuild) end)
+	updateText()
+	rebuild()
+end)()
+
+-- ===== 商店 page (from the Shop of 小猫hub): Misc buttons / Fighting / Abilities. Only in the 发育 game ids =====
 -- The fighting styles fly to the teacher NPC with the shared mover and buy when you are next to it (switch OFF to stop).
 if isFarmGame then
 	(function() -- own function = own local limit (the main chunk is almost full)
@@ -6616,9 +9721,6 @@ if isFarmGame then
 				showToast("已尝试兑换全部代码")
 			end)
 		end)
-		addButton(page, "传送到一海", function() invoke("TravelMain") end)
-		addButton(page, "传送到二海", function() invoke("TravelDressrosa") end)
-		addButton(page, "传送到三海", function() invoke("TravelZou") end)
 		addButton(page, "购买双枪", function() invoke("BuyItem", "Dual Flintlock") end)
 		addButton(page, "重置种族", function() invoke("BlackbeardReward", "Reroll", "2") end)
 		addButton(page, "重置点数", function()
@@ -7023,6 +10125,8 @@ if isFarmGame then
 	end
 	local function setupFlight(hrp)
 		clearFlight()
+		local fw = shared.WindowUI_flyWater
+		if fw then fw.acquire("fruit") end -- 水上行走 + noclip while flying to a fruit
 		flightAtt = Instance.new("Attachment")
 		flightAtt.Name = "WindowUI_FruitAtt"
 		flightAtt.Parent = hrp
@@ -7060,6 +10164,8 @@ if isFarmGame then
 	end
 	local function stopFlight()
 		clearFlight()
+		local fw = shared.WindowUI_flyWater
+		if fw then fw.release("fruit") end
 		orbitOffset, nextOrbit = nil, 0
 		local char = player.Character
 		if char then
@@ -7079,7 +10185,7 @@ if isFarmGame then
 
 	-- 稀有度筛选: only the ticked rarities are picked up ("Unknown" = a fruit that could not be identified)
 	local pickRarity = { Mythical = true, Legendary = true, Rare = true, Uncommon = true, Common = true, Unknown = true }
-	-- 换服 page: its two switches (换服来捡水果 / 捡水果) also run this picker. The 稀有度筛选 (pickRarity) is the SAME one
+	-- 换服 page: its two switches (自动换服 / 捡水果) also run this picker. The 稀有度筛选 (pickRarity) is the SAME one
 	-- for the 水果 page and the 换服 page: a change on one page shows on the other page too.
 	local hopPickSources = {} -- [switch name] = true while that switch wants fruits picked
 	local function fruitWanted(v)
@@ -7270,6 +10376,7 @@ if isFarmGame then
 			table.insert(rarityUI.setters[r[1]], setState)
 		end
 		refreshRarityBtn()
+		return rarityBtn, rarityList
 	end
 	makeRarityUI(fruitPage, "水果稀有度")
 
@@ -7291,7 +10398,7 @@ if isFarmGame then
 	}
 end
 
--- ===== 宝箱 page: 捡宝箱 (same idea as the Banana Cat Hub "Auto Chest"); only in the 发育 games =====
+-- ===== 宝箱 page: 捡宝箱 (same idea as the 小猫hub "Auto Chest"); only in the 发育 games =====
 -- Chests are the parts tagged "_ChestTagged" (CollectionService) that are not IsDisabled: go to the nearest one and
 -- touch it. A chest that is still there after 5 s next to it is ignored. When no chest is loaded, visit the spawn points
 -- in workspace._WorldOrigin.PlayerSpawns.Pirates (they stream the chests in); when all were visited the ignore marks reset.
@@ -7414,7 +10521,7 @@ if isFarmGame then
 				reset()
 				return
 			end
-			if shared.WindowUI_fruitBusy then return end -- 捡水果 has the higher priority
+			if shared.WindowUI_fruitBusy or shared.WindowUI_berryBusy then return end -- 捡水果 / 捡浆果 have the higher priority
 			local now = os.clock()
 
 			-- pick the target: the nearest chest; no chest loaded -> the next spawn point
@@ -7517,9 +10624,330 @@ if isFarmGame then
 	end)()
 end
 
--- ===== 换服 page: 换服来捡水果 / 捡水果 / 立即换服 (server hop = the way of the findfruit script) =====
--- 换服来捡水果: no wanted fruit (ticked rarities) in the server for 10 s -> hop; a fruit shows up -> the 捡水果 engine
--- picks it. findfruit's hop: the whole server list is fetched from ReplicatedStorage.__ServerBrowser (pages 1-100 at the
+-- ===== 捡浆果 (switch on the 换服 page, right above 捡水果) + 透视浆果 / 透视宝箱 (two switches on the 透视 page); only in the 发育 games =====
+-- Same idea as the 小猫hub "Auto Collect Berry" / "ESP Berry": the berry bushes are the instances tagged "BerryBush"
+-- (CollectionService). A bush holds a berry while one of its attributes is set (the value is the berry's name). The berry
+-- is the first child of the bush: fly to it and fire its ProximityPrompt. While no berry model is loaded the bush's
+-- model (WorldPivot) is the goal, so the area streams in. A bush that still holds a berry after STUCK_AFTER seconds next
+-- to it is ignored for a while. Priority: 捡水果 first, then 捡浆果, then 捡宝箱, then 发育.
+-- The ESP shows the berries and the chests (parts tagged "_ChestTagged" that are not IsDisabled) with name and distance.
+if isFarmGame then
+	(function()
+		local CollectionService = game:GetService("CollectionService")
+
+		local BERRY_SPEED = 190
+		local NEAR = 6               -- studs: close enough to take the berry
+		local STUCK_AFTER = 6        -- seconds next to a berry that does not go away -> ignore that bush
+		local IGNORE_FOR = 60        -- seconds a stuck bush is ignored
+		local CITY_EXIT_POS = Vector3.new(61170.0469, -2, 1952.83398)
+		local CITY_EXIT_WAIT = 2
+		local function inCityPos(pos)
+			return pos ~= nil and pos.X > 58000 and pos.X < 64000 and pos.Z > 0 and pos.Z < 3500
+		end
+
+		-- DetectBerryCFrame: the first attribute that is set = the berry that grew on this bush
+		local function berryName(bush)
+			for _, v in pairs(bush:GetAttributes()) do
+				if v then return v end
+			end
+			return nil
+		end
+		-- DetectModelBerry: the first child of the bush is the berry
+		local function berryOf(bush)
+			for _, c in ipairs(bush:GetChildren()) do
+				if c:IsA("PVInstance") then return c end
+			end
+			return nil
+		end
+		local function pivotPos(inst)
+			if inst and inst:IsA("PVInstance") then
+				local ok, cf = pcall(function() return inst:GetPivot() end)
+				if ok and cf then return cf.Position end
+			end
+			return nil
+		end
+		local function bushPos(bush) -- where the berry is, or the model of the bush while it is not loaded
+			return pivotPos(berryOf(bush)) or pivotPos(bush.Parent) or pivotPos(bush)
+		end
+
+		local ignored = setmetatable({}, { __mode = "k" }) -- [bush] = os.clock() until which it is ignored
+		local function bushValid(bush, now)
+			if not bush.Parent then return false end
+			if berryName(bush) == nil then return false end
+			local untilT = ignored[bush]
+			return not (untilT and untilT > now)
+		end
+		local function nearestBush(hrp, now)
+			local best, bestDist = nil, math.huge
+			for _, bush in ipairs(CollectionService:GetTagged("BerryBush")) do
+				if bushValid(bush, now) then
+					local pos = bushPos(bush)
+					if pos then
+						local d = (pos - hrp.Position).Magnitude
+						if d < bestDist then best, bestDist = bush, d end
+					end
+				end
+			end
+			return best
+		end
+		local function hasBerry()
+			local now = os.clock()
+			for _, bush in ipairs(CollectionService:GetTagged("BerryBush")) do
+				if bushValid(bush, now) then return true, berryName(bush) end
+			end
+			return false, nil
+		end
+
+		-- ===== 捡浆果 =====
+		local berryOn = false
+		local busy = false
+		local target = nil
+		local nearSince = nil
+		local nextScan, nextCollide, nextPrompt = 0, 0, 0
+		local exitPhase, exitUntil = nil, 0
+
+		local function setCollide(char, on)
+			for _, part in ipairs(char:GetDescendants()) do
+				if part:IsA("BasePart") then
+					if not on then
+						part.CanCollide = false
+					else
+						local n = part.Name
+						if n == "HumanoidRootPart" or n == "UpperTorso" or n == "LowerTorso" or n == "Head" then
+							part.CanCollide = true
+						end
+					end
+				end
+			end
+		end
+
+		-- busy = the 发育 mover stands still while a berry is being picked (it flies on from where you are afterwards)
+		local function setBusy(v)
+			if busy == v then return end
+			busy = v
+			shared.WindowUI_berryBusy = v or nil
+			local fw = shared.WindowUI_flyWater
+			if fw then
+				pcall(function()
+					if v then fw.acquire("berry") else fw.release("berry") end
+				end)
+			end
+			if not v then
+				if shared.WindowUI_mover then shared.WindowUI_mover.arrived = false end
+				local char = player.Character
+				if char then setCollide(char, true) end
+			end
+		end
+
+		local function reset()
+			target, nearSince, exitPhase = nil, nil, nil
+		end
+
+		RunService.Heartbeat:Connect(function(dt)
+			if not berryOn then
+				if busy then setBusy(false) end
+				return
+			end
+			local char = player.Character
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			if not hrp or not hum or hum.Health <= 0 then
+				if busy then setBusy(false) end
+				reset()
+				return
+			end
+			if shared.WindowUI_fruitBusy then return end -- 捡水果 has the higher priority
+			local now = os.clock()
+
+			if target and not bushValid(target, now) then
+				target, nearSince = nil, nil
+			end
+			if not target and now >= nextScan then
+				nextScan = now + 0.3
+				local b = nearestBush(hrp, now)
+				if b then target, nearSince = b, nil end
+			end
+			if not target then
+				if busy then setBusy(false) end
+				return
+			end
+			local dest = bushPos(target)
+			if not dest then
+				ignored[target] = now + IGNORE_FOR
+				target = nil
+				return
+			end
+			setBusy(true)
+			if now >= nextCollide then
+				nextCollide = now + 0.5
+				setCollide(char, false) -- noclip while flying
+			end
+
+			local goal = dest
+			local step = BERRY_SPEED * dt
+
+			-- Underwater City exit: exit point first, wait there 2 s, then fly on to the berry
+			if not inCityPos(hrp.Position) or inCityPos(dest) then
+				exitPhase = nil
+			elseif exitPhase == nil then
+				if (hrp.Position - CITY_EXIT_POS).Magnitude > 30 then
+					exitPhase = "fly"
+				else
+					exitPhase = "wait"
+					exitUntil = now + CITY_EXIT_WAIT
+				end
+			end
+			if exitPhase == "fly" then
+				goal = CITY_EXIT_POS
+				if (hrp.Position - CITY_EXIT_POS).Magnitude <= step + 0.5 then
+					exitPhase = "wait"
+					exitUntil = now + CITY_EXIT_WAIT
+				end
+			elseif exitPhase == "wait" then
+				goal = CITY_EXIT_POS
+				if now >= exitUntil then
+					exitPhase = "done"
+					goal = dest
+				end
+			end
+			local exiting = exitPhase == "fly" or exitPhase == "wait"
+
+			-- fly (or hold) every frame, so gravity cannot pull you down
+			local rot = hrp.CFrame.Rotation
+			local delta = goal - hrp.Position
+			if delta.Magnitude <= step then
+				hrp.CFrame = CFrame.new(goal) * rot
+			else
+				hrp.CFrame = CFrame.new(hrp.Position + delta.Unit * step) * rot
+			end
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.AssemblyAngularVelocity = Vector3.zero
+
+			if exiting then return end
+
+			if (hrp.Position - dest).Magnitude <= NEAR then
+				nearSince = nearSince or now
+				local berry = berryOf(target)
+				local prompt = berry and (berry:FindFirstChildWhichIsA("ProximityPrompt", true))
+				if prompt and now >= nextPrompt then
+					nextPrompt = now + 0.25
+					pcall(fireproximityprompt, prompt)
+				end
+				if now - nearSince >= STUCK_AFTER then
+					ignored[target] = now + IGNORE_FOR -- still there after 6 s: skip this bush for a while
+					target, nearSince = nil, nil
+				end
+			else
+				nearSince = nil
+			end
+		end)
+
+		-- used by the 换服 page: the switch, and "is there a berry in this server" for 自动换服
+		shared.WindowUI_berryApi = {
+			setOn = function(v)
+				berryOn = v == true
+				reset()
+				if not berryOn and busy then setBusy(false) end
+			end,
+			isOn = function() return berryOn end,
+			has = hasBerry,
+		}
+
+		-- ===== 透视浆果 / 透视宝箱 (two switches on the 透视 page) =====
+		local espBerryOn, espChestOn = false, false
+		local espBills = {} -- [billboard] = true
+		local function adorneePart(inst)
+			if not inst then return nil end
+			if inst:IsA("BasePart") then return inst end
+			return inst:FindFirstChildWhichIsA("BasePart", true)
+		end
+		local function showLabel(part, billName, text)
+			local bill = part:FindFirstChild(billName)
+			if not bill then
+				bill = Instance.new("BillboardGui")
+				bill.Name = billName
+				bill.Size = UDim2.new(0, 200, 0, 20)
+				bill.StudsOffset = Vector3.new(0, 3, 0)
+				bill.Adornee = part
+				bill.AlwaysOnTop = true
+				bill.MaxDistance = math.huge
+				bill.LightInfluence = 0
+				bill.ResetOnSpawn = false
+				bill.Parent = part
+				local lbl = Instance.new("TextLabel")
+				lbl.Name = "Label"
+				lbl.Font = Enum.Font.FredokaOne
+				lbl.TextSize = 12
+				lbl.RichText = true
+				lbl.Size = UDim2.new(1, 0, 1, 0)
+				lbl.BackgroundTransparency = 1
+				lbl.TextStrokeTransparency = 0
+				lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+				lbl.Parent = bill
+			end
+			local lbl = bill:FindFirstChild("Label")
+			if lbl then lbl.Text = text end
+			espBills[bill] = true
+			return bill
+		end
+		-- draws what is switched on; labels of a switch that is off (or of things that are gone) are removed
+		local function espUpdate()
+			local char = player.Character
+			local me = char and char:FindFirstChild("HumanoidRootPart")
+			local seen = {}
+			if espBerryOn then
+				-- berries: a bush that holds a berry (same check as the ESP Berry of the 小猫hub)
+				for _, bush in ipairs(CollectionService:GetTagged("BerryBush")) do
+					local name = bush.Parent and berryName(bush)
+					if name ~= nil then
+						local part = adorneePart(berryOf(bush)) or adorneePart(bush) or adorneePart(bush.Parent)
+						if part then
+							local dist = me and math.floor((part.Position - me.Position).Magnitude) or 0
+							seen[showLabel(part, "Berry ESP", string.format("<font color='rgb(255,140,60)'>浆果 %s</font> <font color='rgb(255,220,40)'>[%dm]</font>", tostring(name), dist))] = true
+						end
+					end
+				end
+			end
+			if espChestOn then
+				for _, c in ipairs(CollectionService:GetTagged("_ChestTagged")) do
+					if c:IsA("BasePart") and c.Parent and not c:GetAttribute("IsDisabled") then
+						local dist = me and math.floor((c.Position - me.Position).Magnitude) or 0
+						seen[showLabel(c, "Chest ESP", string.format("<font color='rgb(255,215,0)'>宝箱</font> <font color='rgb(255,220,40)'>[%dm]</font>", dist))] = true
+					end
+				end
+			end
+			for bill in pairs(espBills) do
+				if not seen[bill] then
+					pcall(function() bill:Destroy() end)
+					espBills[bill] = nil
+				end
+			end
+		end
+		task.spawn(function()
+			while task.wait(0.5) do
+				if espBerryOn or espChestOn or next(espBills) ~= nil then pcall(espUpdate) end
+			end
+		end)
+		addToggle(espPage, "透视浆果", false, function(state)
+			espBerryOn = state
+			if not state then pcall(espUpdate) end
+		end)
+		addToggle(espPage, "透视宝箱", false, function(state)
+			espChestOn = state
+			if not state then pcall(espUpdate) end
+		end)
+	end)()
+end
+
+-- ===== 换服 page: 自动换服 / 捡水果 / 立即换服 (server hop = the way of the findfruit script) =====
+-- 自动换服 no longer turns 捡水果 on. It only checks the functions that are switched on on this page:
+--   捡水果 on  -> no wanted fruit (ticked rarities) in the server for 10 s -> hop (a fruit shows up -> the 捡水果 engine picks it)
+--   自动购买武装色颜色 / 自动购买传说剑 on -> checks the dealer NPC (Barista Cousin / Legendary Sword Dealer): not in the server
+--                 -> hop; there -> the buy loop flies to it and buys, then it hops (at the latest after BUY_MAX seconds)
+--   杀作者 on  -> 杀作者 looks for Rip Indra and hops by itself, so 自动换服 leaves the hopping to it
+--   (捡水果 + 自动购买 both on: it hops when BOTH are finished in the server)
+--   none on    -> nothing is checked and it does not hop (a toast asks you to choose a function first)
+-- (the old text:) findfruit's hop: the whole server list is fetched from ReplicatedStorage.__ServerBrowser (pages 1-100 at the
 -- same time, cached), a random server that was not visited yet is taken, then
 --   1) __ServerBrowser:InvokeServer("teleport", JobId)   2) TeleportAsync with ServerInstanceId   3) TeleportToPlaceInstance
 -- and every 3 s it checks whether we left; if not, the next server is tried (list refreshed / visited list reset when
@@ -7540,6 +10968,7 @@ if isFarmGame then
 
 		local EMPTY_FOR = 10          -- seconds without a wanted fruit before hopping (findfruit HopDelayTime)
 		local HUNT_LIMIT = 60         -- seconds with the same fruit not picked (stuck) -> hop anyway
+		local BUY_MAX = 60            -- 自动购买 (颜色 / 传说剑): hop at the latest after this many seconds in a server
 		local HOP_FETCH_TIMEOUT = 20
 		local HOP_LIST_WAIT = 25
 		local HOP_TELEPORT_WAIT = 3
@@ -7551,6 +10980,7 @@ if isFarmGame then
 		local lastTeleportTime = 0
 		local hopOn = false
 		local runId = 0
+		local pickWanted = false -- state of the 捡水果 switch on this page
 
 		local function getBrowser()
 			return ReplicatedStorage:FindFirstChild("__ServerBrowser")
@@ -7716,71 +11146,142 @@ if isFarmGame then
 			end
 		end
 
+		shared.WindowUI_hopNow = findAndHop -- 获得物品 uses it (HopServer / SpecialHop)
+
 		local function hopLoop(myRun)
 			local function alive() return hopOn and runId == myRun end
-			showToast("换服来捡水果: 已开启，等待进入游戏")
+			showToast("自动换服: 已开启，等待进入游戏")
 			repeat task.wait(0.5) until game:IsLoaded() or not alive()
 			repeat task.wait(0.5) until not alive() or (player.Character and player.Character:FindFirstChild("HumanoidRootPart"))
 			if not alive() then return end
 
-			api.setPick("hopAuto", true) -- the picker flies to the wanted fruits while this switch is on
+			-- no api.setPick("hopAuto", true) here any more: 自动换服 does not turn the fruit picker on, 捡水果 does that itself
 
-			local emptySince, huntSince, lastFruit = nil, nil, nil
+			local emptySince, huntSince, lastFruit, buySince, askedForFunction = nil, nil, nil, nil, false
+			local bEmptySince, bHuntSince, bLast = nil, nil, nil -- 捡浆果: no berry for a while / same berry not picked
 			while alive() do
 				task.wait(0.5)
-				local has, fruit, fname = api.hasWanted()
 				local now = os.clock()
-				local hopNow = false
-				if has then
-					emptySince = nil
-					if fruit ~= lastFruit then
-						lastFruit, huntSince = fruit, now
-						showToast("换服: 发现水果 " .. tostring(fname) .. "，去捡")
+				local ripApi = shared.WindowUI_ripApi
+				local ripSel = ripApi ~= nil and ripApi.isOn() == true
+				local buyApi = shared.WindowUI_buyApi
+				local buySel = buyApi ~= nil and buyApi.isOn() == true -- 自动购买武装色颜色 / 自动购买传说剑
+				local fruitSel = pickWanted
+				local berryApi = shared.WindowUI_berryApi
+				local berrySel = berryApi ~= nil and berryApi.isOn() == true
+
+				if ripSel then
+					-- 杀作者 checks for Rip Indra and hops by itself: do not run a second hop next to it
+					emptySince, huntSince, lastFruit, buySince, askedForFunction = nil, nil, nil, nil, false
+					bEmptySince, bHuntSince, bLast = nil, nil, nil
+				elseif not fruitSel and not buySel and not berrySel then
+					-- no function chosen on the 换服 page: nothing to look for, so do not hop
+					emptySince, huntSince, lastFruit, buySince = nil, nil, nil, nil
+					bEmptySince, bHuntSince, bLast = nil, nil, nil
+					if not askedForFunction then
+						askedForFunction = true
+						showToast("自动换服: 请先在换服页面选择功能（捡浆果 / 捡水果 / 杀作者 / 自动购买）")
 					end
-					if huntSince and now - huntSince >= HUNT_LIMIT then hopNow = true end
 				else
-					lastFruit, huntSince = nil, nil
-					if not emptySince then
-						emptySince = now
-						showToast("没有要求的水果，" .. EMPTY_FOR .. " 秒后换服")
+					askedForFunction = false
+					-- every chosen function must be "finished here" before the hop
+					local fruitDone, buyDone, berryDone = true, true, true
+
+					if fruitSel then
+						local has, fruit, fname = api.hasWanted()
+						if has then
+							emptySince = nil
+							fruitDone = false
+							if fruit ~= lastFruit then
+								lastFruit, huntSince = fruit, now
+								showToast("换服: 发现水果 " .. tostring(fname) .. "，去捡")
+							end
+							if huntSince and now - huntSince >= HUNT_LIMIT then fruitDone = true end
+						else
+							lastFruit, huntSince = nil, nil
+							if not emptySince then
+								emptySince = now
+								showToast("没有要求的水果，" .. EMPTY_FOR .. " 秒后换服")
+							end
+							fruitDone = now - emptySince >= EMPTY_FOR
+						end
+					else
+						emptySince, huntSince, lastFruit = nil, nil, nil
 					end
-					if now - emptySince >= EMPTY_FOR then hopNow = true end
-				end
-				if hopNow then
-					emptySince, lastFruit, huntSince = nil, nil, nil
-					findAndHop(alive)
+
+					if buySel then
+						-- the dealer loop of 获得物品 checks the NPC and buys; hop when it says "done" (bought / no NPC here)
+						if not buySince then
+							buySince = now
+							showToast("自动换服: 检查商人并购买，买完或没有商人就换服")
+						end
+						buyDone = buyApi.status() == "done" or now - buySince >= BUY_MAX
+					else
+						buySince = nil
+					end
+
+					if berrySel then
+						local has, bname = berryApi.has()
+						if has then
+							bEmptySince = nil
+							berryDone = false
+							if bLast == nil then
+								bLast, bHuntSince = true, now
+								showToast("换服: 发现浆果 " .. tostring(bname) .. "，去捡")
+							end
+							if bHuntSince and now - bHuntSince >= HUNT_LIMIT then berryDone = true end
+						else
+							bLast, bHuntSince = nil, nil
+							if not bEmptySince then
+								bEmptySince = now
+								showToast("没有浆果，" .. EMPTY_FOR .. " 秒后换服")
+							end
+							berryDone = now - bEmptySince >= EMPTY_FOR
+						end
+					else
+						bEmptySince, bHuntSince, bLast = nil, nil, nil
+					end
+
+					if fruitDone and buyDone and berryDone then
+						emptySince, lastFruit, huntSince, buySince = nil, nil, nil, nil
+						bEmptySince, bHuntSince, bLast = nil, nil, nil
+						findAndHop(alive)
+					end
 				end
 			end
-			api.setPick("hopAuto", false)
 		end
 
-		local setPickBtn -- the 捡水果 switch below (turned on together with 换服来捡水果)
-		addToggle(hopPage, "换服来捡水果", false, function(state)
+		local autoHopBtn = addToggle(hopPage, "自动换服", false, function(state)
 			hopOn = state
 			runId += 1
 			if state then
-				if setPickBtn then setPickBtn(true, true) end -- byUser = true: saved like a click
-				task.spawn(hopLoop, runId)
+				task.spawn(hopLoop, runId) -- does NOT turn 捡水果 on; it follows the functions chosen on this page
 			else
-				api.setPick("hopAuto", false)
-				showToast("换服来捡水果: 已关闭")
+				showToast("自动换服: 已关闭")
 			end
 		end)
 
-		local _, pickSetter = addToggle(hopPage, "捡水果", false, function(state)
+		local pickBtn = addToggle(hopPage, "捡水果", false, function(state)
+			pickWanted = state
 			api.setPick("hopBtn", state)
 		end)
-		setPickBtn = pickSetter
+
+		-- 捡浆果: right above 捡水果 (the picker itself is in the block before this page)
+		local berryBtn = addToggle(hopPage, "捡浆果", false, function(state)
+			local b = shared.WindowUI_berryApi
+			if b then b.setOn(state) end
+		end)
 
 		-- 稀有度筛选: the same filter as on the 水果 page (both pages are kept in sync)
-		api.makeRarityUI(hopPage, "换服稀有度")
+		local rarityBtn, rarityList = api.makeRarityUI(hopPage, "换服稀有度")
 
-		-- test / manual: hop right now (5 tries)
-		addButton(hopPage, "立即换服", function()
-			task.spawn(function()
-				findAndHop(function() return true end, 5)
-			end)
-		end)
+		-- order of the 换服 page: 自动购买武装色颜色 (10), 自动购买传说剑 (20), 杀作者 (25), 捡浆果 (28), 捡水果 (30), 稀有度 list, 自动换服
+		berryBtn.LayoutOrder = 28
+		pickBtn.LayoutOrder = 30
+		if rarityBtn then rarityBtn.LayoutOrder = 40 end
+		if rarityList then rarityList.LayoutOrder = 41 end
+		autoHopBtn.LayoutOrder = 50
+
 	end)()
 end
 
