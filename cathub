@@ -4603,6 +4603,129 @@ do
 		shared.WindowUI_walkWater.set(state)
 	end))
 	shared.WindowUI_walkSwitch = setWalkSwitch -- so flying can switch this button on and off by itself
+
+	-- ===== 发育设置 (bottom): 飞行速度 =====
+	-- every job that flies (发育, Boss, 获得物品, 工厂, 海盗袭击, 捡水果 / 浆果 / 宝箱 ...) uses this speed: 1 - 350, default 190.
+	-- A slider (drag it) plus a box on the right (tap the number and type the speed with the keyboard). No - / + buttons.
+	-- The value is saved by itself, like the switches.
+	shared.WindowUI_flySpeed = 190
+	do
+		local SPEED_MIN, SPEED_MAX, SPEED_DEFAULT = 1, 350, 190
+		local name = "飞行速度"
+		local S = shared.WindowUI_save
+		local saveKey = S.makeKey(mainPage, name)
+
+		local row = Instance.new("Frame")
+		row.Name = name .. "Row"
+		row.Size = UDim2.new(1, 0, 0, 36)
+		row.BackgroundTransparency = 1
+		row.LayoutOrder = #mainPage:GetChildren()
+		row.Parent = mainPage
+
+		local box = Instance.new("TextBox")
+		box.Name = name .. "Box"
+		box.AnchorPoint = Vector2.new(1, 0)
+		box.Position = UDim2.new(1, 0, 0, 0)
+		box.Size = UDim2.new(0, 130, 1, 0)
+		box.BackgroundColor3 = INACTIVE_COLOR
+		box.Font = Enum.Font.GothamMedium
+		box.TextSize = 15
+		box.TextColor3 = Color3.fromRGB(255, 255, 255)
+		box.PlaceholderText = "输入" .. name
+		box.ClearTextOnFocus = false
+		box.Parent = row
+		round(box, 18)
+		glass(box, 0.55, 0.5, 0.78)
+
+		local track = Instance.new("Frame")
+		track.Name = "Track"
+		track.Active = true
+		track.Position = UDim2.new(0, 12, 0.5, -4)
+		track.Size = UDim2.new(1, -160, 0, 8)
+		track.BackgroundColor3 = INACTIVE_COLOR
+		track.Parent = row
+		round(track, 4)
+		local fill = Instance.new("Frame")
+		fill.Name = "Fill"
+		fill.Size = UDim2.new(0, 0, 1, 0)
+		fill.BackgroundColor3 = ACTIVE_COLOR
+		fill.BorderSizePixel = 0
+		fill.Parent = track
+		round(fill, 4)
+		local knob = Instance.new("Frame")
+		knob.Name = "Knob"
+		knob.AnchorPoint = Vector2.new(0.5, 0.5)
+		knob.Size = UDim2.new(0, 20, 0, 20)
+		knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		knob.BorderSizePixel = 0
+		knob.ZIndex = 2
+		knob.Parent = track
+		round(knob, 10)
+
+		local function refresh()
+			local v = shared.WindowUI_flySpeed
+			local rel = (v - SPEED_MIN) / (SPEED_MAX - SPEED_MIN)
+			fill.Size = UDim2.new(rel, 0, 1, 0)
+			knob.Position = UDim2.new(rel, 0, 0.5, 0)
+			if not box:IsFocused() then box.Text = name .. ":  " .. v end
+		end
+		-- silent = loaded from the save file (do not write it back)
+		local function setSpeed(v, silent)
+			shared.WindowUI_flySpeed = math.clamp(math.floor(v + 0.5), SPEED_MIN, SPEED_MAX)
+			refresh()
+			if not silent then S.set(saveKey, shared.WindowUI_flySpeed) end
+		end
+		S.rows[#S.rows + 1] = { key = saveKey, apply = function(v)
+			if type(v) == "number" then setSpeed(v, true) end
+		end }
+		refresh()
+
+		-- the slider: press on the bar and drag; saved when you let go
+		local dragging = false
+		local function fromX(x)
+			local rel = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+			shared.WindowUI_flySpeed = math.clamp(math.floor(SPEED_MIN + rel * (SPEED_MAX - SPEED_MIN) + 0.5), SPEED_MIN, SPEED_MAX)
+			refresh()
+		end
+		track.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = true
+				fromX(input.Position.X)
+			end
+		end)
+		UserInputService.InputChanged:Connect(function(input)
+			if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+				fromX(input.Position.X)
+			end
+		end)
+		UserInputService.InputEnded:Connect(function(input)
+			if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+				dragging = false
+				S.set(saveKey, shared.WindowUI_flySpeed)
+			end
+		end)
+
+		-- the box: tap the number, type the speed with the keyboard
+		box.Focused:Connect(function() box.Text = tostring(shared.WindowUI_flySpeed) end)
+		box.FocusLost:Connect(function()
+			local typed = tonumber(box.Text:match("%d+%.?%d*"))
+			if typed then setSpeed(typed) else refresh() end
+			refresh()
+		end)
+	end
+	do
+		local note = Instance.new("TextLabel")
+		note.Name = "FlySpeedNote"
+		note.Size = UDim2.new(1, 0, 0, 20)
+		note.BackgroundTransparency = 1
+		note.Font = Enum.Font.GothamMedium
+		note.TextSize = 13
+		note.TextColor3 = Color3.fromRGB(190, 200, 215)
+		note.TextXAlignment = Enum.TextXAlignment.Left
+		note.Text = "默认速度190（拖动滑条，或点右边的数字用键盘输入你要的速度，1-350）"
+		note.LayoutOrder = #mainPage:GetChildren()
+		note.Parent = mainPage
+	end
 end
 
 -- ===== 发育: equip melee, bring npc + 自动攻击, take the quest, farm the points, repeat =====
@@ -5180,6 +5303,14 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 	-- noclip goes on by itself while the mover has a target (and off again after, if the mover turned it on)
 	local autoNoclip = false
 
+	-- the character died: after the respawn wait 1 s, then the running job flies back (mover.arrived = false = fly, do not jump).
+	-- 捡水果 / 捡浆果 / 捡宝箱 wait for the same time (shared.WindowUI_respawnUntil)
+	shared.WindowUI_respawnUntil = 0
+	player.CharacterAdded:Connect(function()
+		shared.WindowUI_respawnUntil = os.clock() + 1
+		mover.arrived = false
+	end)
+
 	-- Underwater City exit (applies to EVERY feature that uses the mover):
 	-- when you are inside the city and the destination is outside it, fly to the exit point first,
 	-- wait CITY_EXIT_WAIT seconds there, and only then fly to the real destination.
@@ -5192,6 +5323,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 	local exitWaitUntil = 0
 
 	RunService.Heartbeat:Connect(function(dt)
+		if os.clock() < (shared.WindowUI_respawnUntil or 0) then return end -- just respawned: wait 1 s
 		if shared.WindowUI_fruitBusy or shared.WindowUI_berryBusy or shared.WindowUI_chestBusy then return end -- 捡水果 / 捡浆果 / 捡宝箱 first, then back to 发育
 		local realTarget = mover.dodgeTarget or mover.target -- 躲避技能 overrides the normal target while it dodges
 		-- any job that flies the mover somewhere: 水上行走 + noclip on by themselves, off again when the mover is free
@@ -5227,7 +5359,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 				end
 				if exitPhase == "fly" then
 					target, exiting = CITY_EXIT_POS, true
-					if (r0.Position - CITY_EXIT_POS).Magnitude <= FARM_SPEED * dt + 0.5 then
+					if (r0.Position - CITY_EXIT_POS).Magnitude <= (shared.WindowUI_flySpeed or FARM_SPEED) * dt + 0.5 then
 						exitPhase = "wait"
 						exitWaitUntil = os.clock() + CITY_EXIT_WAIT
 					end
@@ -5249,7 +5381,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		if exiting then
 			-- on the way to / waiting at the exit point: never report "arrived" for the real destination
 			local delta = target - root.Position
-			local step = FARM_SPEED * dt
+			local step = (shared.WindowUI_flySpeed or FARM_SPEED) * dt
 			if delta.Magnitude <= step then
 				holdAt(root, target)
 			else
@@ -5263,7 +5395,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			return
 		end
 		local delta = target - root.Position
-		local step = FARM_SPEED * dt
+		local step = (shared.WindowUI_flySpeed or FARM_SPEED) * dt
 		if delta.Magnitude <= step then
 			holdAt(root, target)
 			mover.arrived = true
@@ -6057,8 +6189,8 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			n = string.lower(tostring(n)):gsub("[^%w]", "")
 			return (n:gsub("s$", ""))
 		end
-		-- npc that took more than SKIP_AFTER seconds to kill are skipped for good (weak keys: gone when the model is gone)
-		local SKIP_AFTER = 15
+		-- an npc whose health is still 100% SKIP_AFTER seconds after you got above it is skipped for good (weak keys: gone when the model is gone)
+		local SKIP_AFTER = 1
 		local skippedMobs = setmetatable({}, { __mode = "k" })
 		local function nearestMob(name)
 			local c = player.Character
@@ -6130,6 +6262,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			local mobSince = nil -- when you arrived at the current mob
 			local floorY = nil -- Y (CFrame) when you got to the current mob: you never go lower than this until it is dead
 			local pulsedFor = nil -- with 躲避技能 on: the mob that already got its 0.1 s bring npc
+			local checkedMob = nil -- the mob whose health was already checked (once, SKIP_AFTER s after arriving above it)
 			-- where the last npc of this stage was (kept in shared, so it also survives into the next quest of the same stage)
 			shared.WindowUI_lastHuntPos = shared.WindowUI_lastHuntPos or {}
 			local huntKey = wantedName
@@ -6189,13 +6322,17 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 					pulsedFor = nil
 					if setBringNpc then setBringNpc(assigned and mover.arrived) end
 				end
-				-- always on: this npc was not dead 15 s after you got to it -> skip it for good, take the next one
+				-- always on: SKIP_AFTER (1) s after you got above this npc its health is still 100% -> skip it for good, take the next one.
+				-- (checked once per npc: when it already lost health it is fought until it dies)
 				if current and r and bossIsAlive(current) and mover.arrived then
 					mobSince = mobSince or os.clock()
-					if os.clock() - mobSince >= SKIP_AFTER then
-						skippedMobs[current] = true
-						showToast("发育: " .. tostring(current.Name) .. " " .. SKIP_AFTER .. " 秒没打死，永久跳过")
-						current, mobSince = nil, nil
+					if checkedMob ~= current and os.clock() - mobSince >= SKIP_AFTER then
+						checkedMob = current
+						local hum = current:FindFirstChildOfClass("Humanoid")
+						if hum and hum.Health >= hum.MaxHealth then
+							skippedMobs[current] = true -- (no notification)
+							current, mobSince = nil, nil
+						end
 					end
 				else
 					mobSince = nil
@@ -6279,7 +6416,6 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 		end)
 
 		task.spawn(function()
-			showToast("发育: 直接接任务 (等级 " .. tostring(getLevel() or "?") .. ")")
 
 			local questTaken = false
 			local pointIdx = 1 -- the point to fly to next (keeps going round after every quest)
@@ -6289,7 +6425,6 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 					stage = pickStage()
 					questTaken = false
 					pointIdx = 1
-					showToast("发育: 等级 " .. tostring(getLevel() or "?") .. "，前往下一个任务地点")
 				end
 
 				if not questTaken then
@@ -6298,18 +6433,22 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 					if setBringNpc then setBringNpc(false) end -- no bring while taking the quest / travelling to the area
 					for attempt = 1, 5 do
 						if not alive() then return end
-						-- an old quest of another stage is still on: drop it first
+						-- an old quest of another stage is still on: drop it first (and wait until its window is gone)
 						if questActive() and not questFinished() and not questMatches(stage) then
 							abandonQuestRemote()
 							task.wait(0.2)
+							local tGone = os.clock()
+							while alive() and questActive() and not questFinished() and os.clock() - tGone < 1 do task.wait(0.05) end
 						end
-						startQuestRemote(stage)
-						-- check right away and keep checking; leave as soon as the quest is on
-						-- (taken = the quest window is on, not already full, and it is this stage's quest;
-						-- the quest text check is dropped after the 3rd try, in case the keyword is off)
+						-- a quest of this stage is already on (e.g. the last StartQuest was only slow to show up): do NOT take it again
+						if questActive() and not questFinished() then
+							questTaken = true
+							break
+						end
+						startQuestRemote(stage) -- ONE StartQuest per attempt, then wait for the quest window to come up
 						local t0 = os.clock()
-						while alive() and os.clock() - t0 < 1.5 do
-							if questActive() and not questFinished() and (attempt >= 3 or questMatches(stage)) then
+						while alive() and os.clock() - t0 < 2.5 do
+							if questActive() and not questFinished() then
 								questTaken = true
 								break
 							end
@@ -6321,7 +6460,6 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 						goToQuest(stage) -- quest is on: only travel to the farm area if needed (portal / Underwater City etc.)
 						if not alive() then return end
 						if setAutoAttack then setAutoAttack(true) end -- quest taken: attack again
-						showToast("发育: 任务已接，开始移动")
 					elseif alive() then
 						showToast("发育: 接任务失败，检查任务名和等级")
 						task.wait(3)
@@ -6664,15 +6802,14 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 
 
 	-- ===== 水果 page, top toggle (logic from the 小猫hub "Event Game": Auto Factory / Auto Pirate Raid) =====
-	-- Shown by game id: 二海 -> 自动工厂, 三海 -> 海盗袭击, 一海 -> nothing. It is the first row of the 水果 page.
+	-- Both switches are always shown (no game id / sea check): 自动工厂 and 海盗袭击 are the first rows of the 水果 page.
 	--  自动工厂: the boss "Core" (Workspace.Enemies, or ReplicatedStorage while it is far away) -> fightBoss it.
 	--  海盗袭击: any live npc within 1000 studs of (-5543, 313, -2964) (Enemies first, then ReplicatedStorage; names with
 	--            Boss / Friend / Wraith, Oni2 and rip_indra True Form are skipped) -> hover over it with 自动攻击 on.
 	--            When the raid npc are gone it waits 10 s for the next wave before it goes idle.
 	;(function()
-		local sea = shared.WindowUI_sea
 		local page = shared.WindowUI_fruitPage
-		if not page or (sea ~= 2 and sea ~= 3) then return end
+		if not page then return end
 
 		local RAID_CENTER = Vector3.new(-5543, 313, -2964)
 		local RAID_RADIUS = 1000
@@ -6705,9 +6842,6 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			return scanRaid(workspace:FindFirstChild("Enemies")) or scanRaid(game:GetService("ReplicatedStorage"))
 		end
 
-		local label = (sea == 2) and "自动工厂" or "海盗袭击"
-		local token = 0
-
 		-- 自动工厂 (二海) does not take the mover on its own any more: it WATCHES for the boss Core while whatever was switched on
 		-- before (发育, 打选中的Boss, 获得saber, 获得物品 jobs, ...) keeps running. When Core is alive it remembers the running
 		-- jobs, stops them, goes and kills Core, then switches the same jobs on again.
@@ -6728,22 +6862,25 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 			for _, k in ipairs(shared.WindowUI_itemJobKeys or {}) do if st[k] then list[#list + 1] = k end end
 			return list
 		end
+		local function build(kind) -- "factory" = 自动工厂, "raid" = 海盗袭击
+		local label = (kind == "factory") and "自动工厂" or "海盗袭击"
+		local token = 0
 		local fightingCore = false
 
 		addToggle(page, label, false, function(state)
 			token += 1
-			if sea == 3 or fightingCore then -- the raid owns the mover; a Core fight in progress is cut short
+			if kind == "raid" or fightingCore then -- the raid owns the mover; a Core fight in progress is cut short
 				mover.target = nil
 				mover.facing = nil
 			end
 			if not state then
-				if sea == 3 or fightingCore then
+				if kind == "raid" or fightingCore then
 					if setAutoAttack then setAutoAttack(false) end
 					if setBringNpc then setBringNpc(false) end
 				end
 				return
 			end
-			if sea == 3 then
+			if kind == "raid" then
 				-- the mover can only follow one job at a time: stop the others first
 				if setFarmSwitch then setFarmSwitch(false) end
 				if setSaberSwitch then setSaberSwitch(false) end
@@ -6757,7 +6894,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 
 			task.spawn(function()
 				showToast(label .. ": 开始")
-				if sea == 2 then
+				if kind == "factory" then
 					-- 自动工厂: watch for Core; alive -> stop the running jobs, kill it, switch the same jobs on again
 					local lastWait = os.clock()
 					while alive() do
@@ -6766,6 +6903,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 							local saved = runningJobs()
 							showToast("自动工厂: 去打工厂")
 							fightingCore = true
+							shared.WindowUI_coreFighting = true -- the 海盗袭击 switch waits while Core is fought
 							if setFarmSwitch then setFarmSwitch(false) end
 							if setSaberSwitch then setSaberSwitch(false) end
 							if setBossSwitch then setBossSwitch(false) end
@@ -6774,6 +6912,7 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 							local fightStart = os.clock()
 							pcall(fightBoss, "Core", alive, nil, DODGE_X, true, DODGE_Z)
 							fightingCore = false
+							shared.WindowUI_coreFighting = nil
 							if alive() then
 								mover.target = nil
 								mover.facing = nil
@@ -6797,8 +6936,14 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 					if setAutoAttack then setAutoAttack(true) end
 					local detect, lastSeen, lastMob = false, 0, nil
 					while alive() do
+						if shared.WindowUI_coreFighting then -- 自动工厂 is fighting Core: wait, that does not count as "no raid npc"
+							lastSeen = os.clock()
+							task.wait(0.2)
+							continue
+						end
 						local mob = findRaidMob()
 						if mob then
+							if setAutoAttack then setAutoAttack(true) end
 							detect = true
 							lastSeen = os.clock()
 							local root = mob:FindFirstChild("HumanoidRootPart")
@@ -6816,6 +6961,9 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 				end
 			end)
 		end)
+		end -- build
+		build("factory")
+		build("raid")
 	end)()
 
 	-- ===== 获得物品 page (from the "Get and Upgrade Items" tab of 小猫hub; without Upgrade Weapon / Mastery Weapon) =====
@@ -10246,6 +10394,7 @@ if isFarmGame then
 			setFruitBusy(false)
 			return
 		end
+		if os.clock() < (shared.WindowUI_respawnUntil or 0) then return end -- just respawned: wait 1 s, then fly on
 		local handle, dist = closestFruit(hrp)
 		if handle then
 			setFruitBusy(true)
@@ -10268,13 +10417,13 @@ if isFarmGame then
 			if fruitExitPhase == "fly" then
 				if not flightVel or flightVel.Parent ~= hrp then setupFlight(hrp) end
 				local toExit = FRUIT_CITY_EXIT - hrp.Position
-				if toExit.Magnitude <= FRUIT_FLY_SPEED * dt + 0.5 then
+				if toExit.Magnitude <= (shared.WindowUI_flySpeed or FRUIT_FLY_SPEED) * dt + 0.5 then
 					hrp.CFrame = CFrame.new(FRUIT_CITY_EXIT)
 					flightVel.VectorVelocity = Vector3.zero
 					fruitExitPhase = "wait"
 					fruitExitUntil = os.clock() + FRUIT_CITY_WAIT
 				else
-					flightVel.VectorVelocity = toExit.Unit * FRUIT_FLY_SPEED
+					flightVel.VectorVelocity = toExit.Unit * (shared.WindowUI_flySpeed or FRUIT_FLY_SPEED)
 				end
 				return
 			elseif fruitExitPhase == "wait" then
@@ -10299,7 +10448,7 @@ if isFarmGame then
 				local moveTarget = handle.Position + orbitOffset
 				local dir = moveTarget - hrp.Position
 				if dir.Magnitude > 0.1 then
-					flightVel.VectorVelocity = dir.Unit * FRUIT_FLY_SPEED
+					flightVel.VectorVelocity = dir.Unit * (shared.WindowUI_flySpeed or FRUIT_FLY_SPEED)
 				else
 					flightVel.VectorVelocity = Vector3.zero
 				end
@@ -10521,6 +10670,7 @@ if isFarmGame then
 				reset()
 				return
 			end
+			if os.clock() < (shared.WindowUI_respawnUntil or 0) then return end -- just respawned: wait 1 s
 			if shared.WindowUI_fruitBusy or shared.WindowUI_berryBusy then return end -- 捡水果 / 捡浆果 have the higher priority
 			local now = os.clock()
 
@@ -10554,7 +10704,7 @@ if isFarmGame then
 
 			local dest = targetPos(target)
 			local goal = dest
-			local step = CHEST_SPEED * dt
+			local step = (shared.WindowUI_flySpeed or CHEST_SPEED) * dt
 
 			-- Underwater City exit: exit point first, wait there 2 s, then fly on to the chest
 			if not inCityPos(hrp.Position) or inCityPos(dest) then
@@ -10756,6 +10906,7 @@ if isFarmGame then
 				reset()
 				return
 			end
+			if os.clock() < (shared.WindowUI_respawnUntil or 0) then return end -- just respawned: wait 1 s
 			if shared.WindowUI_fruitBusy then return end -- 捡水果 has the higher priority
 			local now = os.clock()
 
@@ -10784,7 +10935,7 @@ if isFarmGame then
 			end
 
 			local goal = dest
-			local step = BERRY_SPEED * dt
+			local step = (shared.WindowUI_flySpeed or BERRY_SPEED) * dt
 
 			-- Underwater City exit: exit point first, wait there 2 s, then fly on to the berry
 			if not inCityPos(hrp.Position) or inCityPos(dest) then
@@ -11673,13 +11824,243 @@ if isFarmGame then
 
 		H.getMention = buildMention -- the @ box + 开启@ switch
 
+		-- ===== what the 玩家主页 message shows =====
+		-- the whole inventory (the getInventory list: Name / Type / Count), not only what is in the backpack
+		local function readInventory()
+			local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+			local commF = remotes and remotes:FindFirstChild("CommF_")
+			if not commF then return nil end
+			local ok, inv = pcall(function() return commF:InvokeServer("getInventory") end)
+			if ok and type(inv) == "table" and next(inv) ~= nil then return inv end
+			return nil
+		end
+
+		-- "name, name x2, ..." sorted; cut so it fits in a Discord field (1024 characters)
+		local function joinLimited(parts)
+			if #parts == 0 then return "无" end
+			table.sort(parts)
+			local text = table.concat(parts, ", ")
+			if #text <= 1000 then return text end
+			local out, len = {}, 0
+			for _, part in ipairs(parts) do
+				if len + #part + 2 > 900 then break end
+				out[#out + 1] = part
+				len += #part + 2
+			end
+			return table.concat(out, ", ") .. " ...等共 " .. #parts .. " 个"
+		end
+
+		-- every item of the inventory whose Type is in `types`
+		local function inventoryText(inv, types)
+			local counts, names = {}, {}
+			for _, it in pairs(inv) do
+				if type(it) == "table" and it.Name and types[it.Type] then
+					if not counts[it.Name] then
+						counts[it.Name] = 0
+						names[#names + 1] = it.Name
+					end
+					counts[it.Name] += (tonumber(it.Count) or 1)
+				end
+			end
+			local parts = {}
+			for _, n in ipairs(names) do
+				parts[#parts + 1] = counts[n] > 1 and (n .. " x" .. counts[n]) or n
+			end
+			return joinLimited(parts)
+		end
+
+		-- fallback when the inventory cannot be read: the swords / guns that are in the backpack or in your hand
+		local function backpackWeaponText()
+			local parts, seen = {}, {}
+			for _, container in ipairs({ player:FindFirstChild("Backpack"), player.Character }) do
+				if container then
+					for _, tool in ipairs(container:GetChildren()) do
+						if tool:IsA("Tool") and (tool.ToolTip == "Sword" or tool.ToolTip == "Gun") and not seen[tool.Name] then
+							seen[tool.Name] = true
+							parts[#parts + 1] = tool.Name
+						end
+					end
+				end
+			end
+			return joinLimited(parts)
+		end
+
+		-- the fighting style (拳法) you use right now: the Tool whose ToolTip is "Melee" (in your hand, else in the backpack)
+		local function getMeleeText()
+			local function scan(container)
+				if not container then return nil end
+				for _, tool in ipairs(container:GetChildren()) do
+					if tool:IsA("Tool") and tool.ToolTip == "Melee" then
+						return tool:GetAttribute("OriginalName") or tool.Name
+					end
+				end
+				return nil
+			end
+			return scan(player.Character) or scan(player:FindFirstChild("Backpack")) or "无"
+		end
+
+		-- ask the game for the list: CommF_:InvokeServer("LoadFruit") for the fruits, ("LoadSword") for the swords (no argument).
+		-- The answer can be a list of names, a list of {Name = ..., Count = ...} or a table name -> count: all of them are read.
+		-- When the answer is not a table that holds names, the getInventory list / the backpack is used instead.
+		local function loadList(kind)
+			local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+			local commF = remotes and remotes:FindFirstChild("CommF_")
+			if not commF then return nil end
+			local ok, ret = pcall(function() return commF:InvokeServer(kind) end)
+			if not ok or type(ret) ~= "table" then return nil end
+			local counts, names = {}, {}
+			for k, v in pairs(ret) do
+				local name, count
+				if type(v) == "string" then
+					name = v
+				elseif type(v) == "table" then
+					name = v.Name or v.name or (type(k) == "string" and k or nil)
+					count = tonumber(v.Count)
+				elseif type(k) == "string" then
+					name = k
+					count = tonumber(v)
+				end
+				if name then
+					if not counts[name] then
+						counts[name] = 0
+						names[#names + 1] = name
+					end
+					counts[name] += (count or 1)
+				end
+			end
+			if #names == 0 then return nil end
+			local parts = {}
+			for _, n in ipairs(names) do
+				parts[#parts + 1] = counts[n] > 1 and (n .. " x" .. counts[n]) or n
+			end
+			return joinLimited(parts)
+		end
+
+		-- ===== 背包 = the game's backpack list (getInventory / LoadFruit / LoadSword), NOT the hotbar (物品栏) =====
+		-- which rarities the 背包水果 list shows (picked in the 显示背包里的水果等级 dropdown, read when a message is sent)
+		local shownRarity = { Mythical = true, Legendary = true, Rare = true, Uncommon = true, Common = true }
+
+		-- fruit -> rarity (findfruit's FruitList)
+		local FRUIT_BASE = {
+			Mythical  = { "Dragon", "Kitsune", "Tiger", "Spirit", "Magnet", "Control", "Venom", "Shadow", "Dough", "T-Rex", "Mammoth", "Gravity", "Gas", "Yeti", "Leopard" },
+			Legendary = { "Blizzard", "Pain", "Lightning", "Portal", "Phoenix", "Sound", "Spider", "Creation", "Love", "Buddha", "Quake", "Rumble" },
+			Rare      = { "Magma", "Ghost", "Rubber", "Light", "String", "Barrier", "Revival" },
+			Uncommon  = { "Diamond", "Dark", "Sand", "Ice", "Eagle", "Flame" },
+			Common    = { "Spike", "Smoke", "Bomb", "Spring", "Blade", "Spin", "Rocket" },
+		}
+		local function fruitKey(raw)
+			if type(raw) ~= "string" then return nil end
+			local k = string.lower(raw)
+			k = string.gsub(k, "fruit", "")
+			k = string.gsub(k, "[%s_%-%(%)]", "")
+			return k
+		end
+		local fruitByKey = {}
+		for rarity, list in pairs(FRUIT_BASE) do
+			for _, base in ipairs(list) do
+				local info = { name = base .. " Fruit", rarity = rarity }
+				fruitByKey[fruitKey(base)] = info
+				fruitByKey[fruitKey(base .. "-" .. base)] = info -- e.g. "Flame-Flame"
+			end
+		end
+		fruitByKey["dragonwest"] = fruitByKey["dragon"]
+		fruitByKey["dragoneast"] = fruitByKey["dragon"]
+		local function fruitInfo(name)
+			local k = fruitKey(name)
+			if k and fruitByKey[k] then return fruitByKey[k] end
+			local prefix = type(name) == "string" and string.match(name, "^([^%-]+)")
+			local pk = prefix and fruitKey(prefix)
+			return pk and fruitByKey[pk] or nil
+		end
+
+		-- name -> count of what is in the backpack list. getInventory first, then LoadFruit / LoadSword.
+		-- nil = the list could not be read at all (the hotbar is never used)
+		local function backpackCounts(kind, types)
+			local readOk = false
+			local inv = readInventory()
+			if inv then
+				readOk = true
+				local counts, seenTypes = {}, {}
+				for _, it in pairs(inv) do
+					if type(it) == "table" and it.Name then
+						seenTypes[tostring(it.Type)] = true
+						if types[it.Type] then
+							counts[it.Name] = (counts[it.Name] or 0) + (tonumber(it.Count) or 1)
+						end
+					end
+				end
+				if next(counts) ~= nil then return counts end
+				local list = {}
+				for t in pairs(seenTypes) do list[#list + 1] = t end
+				table.sort(list)
+				warn("[WindowUI] getInventory 里没有 " .. kind .. " 对应的类型, 清单里的类型有: " .. table.concat(list, ", "))
+			end
+			local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+			local commF = remotes and remotes:FindFirstChild("CommF_")
+			if commF then
+				local ok, ret = pcall(function() return commF:InvokeServer(kind) end)
+				if ok and type(ret) == "table" then
+					readOk = true
+					local counts = {}
+					for k, v in pairs(ret) do
+						local name, count
+						if type(v) == "string" then
+							name = v
+						elseif type(v) == "table" then
+							name = v.Name or v.name or (type(k) == "string" and k or nil)
+							count = tonumber(v.Count)
+						elseif type(k) == "string" then
+							name = k
+							count = tonumber(v)
+						end
+						if name then counts[name] = (counts[name] or 0) + (count or 1) end
+					end
+					return counts
+				end
+			end
+			return readOk and {} or nil
+		end
+
+		local function countsToText(counts)
+			local parts = {}
+			for n, c in pairs(counts) do
+				parts[#parts + 1] = c > 1 and (n .. " x" .. c) or n
+			end
+			return joinLimited(parts)
+		end
+
+		-- 背包水果: only the rarities picked in 显示背包里的水果等级 (a fruit whose rarity is unknown is always shown)
+		local function fruitListText()
+			local counts = backpackCounts("LoadFruit", { ["Blox Fruit"] = true, Fruit = true })
+			if not counts then return "读取失败" end
+			local shown = {}
+			for name, n in pairs(counts) do
+				local info = fruitInfo(name)
+				if not info or shownRarity[info.rarity] then
+					local label = info and info.name or name
+					shown[label] = (shown[label] or 0) + n
+				end
+			end
+			return countsToText(shown)
+		end
+
+		-- 背包武器: swords + guns of the backpack list
+		local function weaponListText()
+			local counts = backpackCounts("LoadSword", { Sword = true, Gun = true })
+			if not counts then return "读取失败" end
+			return countsToText(counts)
+		end
+
 		local function buildEmbed()
 			local lv = getLevel()
-			local fruitText = getFruitText()
-			return H.embed("PLAYER PROFILE", "Account Overview",
-				"Username : ||" .. player.Name .. "||\nLevel : " .. (lv and tostring(lv) or "?"),
-				{ { name = "Inventory Fruit", value = "```" .. fruitText .. "```", inline = false } },
-				"Player Stats")
+			-- 背包水果 / 背包武器 = the backpack list (not the hotbar); the fruits follow 显示背包里的水果等级
+			local fruitText = fruitListText()
+			local weaponText = weaponListText()
+			return H.embed("玩家主页", "账号预览",
+				"名字 : ||" .. player.Name .. "||\n等级 : " .. (lv and tostring(lv) or "?") .. "\n拳法 : " .. getMeleeText(),
+				{ { name = "背包武器", value = "```" .. weaponText .. "```", inline = false },
+				  { name = "背包水果", value = "```" .. fruitText .. "```", inline = false } },
+				"玩家数据")
 		end
 
 		local function sendNow(toastOk)
@@ -11735,6 +12116,91 @@ if isFarmGame then
 			end)
 		end)
 
+		-- 3a) 显示背包里的水果等级: a dropdown with ticks. No switch: the pick is simply read when a message is sent.
+		do
+			local RARITY_LABELS = { { "神话", "Mythical" }, { "传说", "Legendary" }, { "稀有", "Rare" }, { "罕见", "Uncommon" }, { "普通", "Common" } }
+			local PICK_KEY = S.makeKey(wp, "显示背包水果等级")
+
+			local dropBtn = Instance.new("TextButton")
+			dropBtn.Size = UDim2.new(1, 0, 0, 36)
+			dropBtn.BackgroundColor3 = INACTIVE_COLOR
+			dropBtn.Font = Enum.Font.GothamMedium
+			dropBtn.TextSize = 15
+			dropBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			dropBtn.TextTruncate = Enum.TextTruncate.AtEnd
+			dropBtn.Parent = wp
+			dropBtn.LayoutOrder = #wp:GetChildren()
+			round(dropBtn, 18)
+			glass(dropBtn, 0.45, 0.45, 0.78)
+			liquidClick(dropBtn, 18)
+
+			local optionsFrame = Instance.new("Frame")
+			optionsFrame.Size = UDim2.new(1, 0, 0, 0)
+			optionsFrame.AutomaticSize = Enum.AutomaticSize.Y
+			optionsFrame.BackgroundTransparency = 1
+			optionsFrame.Visible = false
+			optionsFrame.Parent = wp
+			optionsFrame.LayoutOrder = #wp:GetChildren()
+			local optLayout = Instance.new("UIListLayout")
+			optLayout.Padding = UDim.new(0, 6)
+			optLayout.SortOrder = Enum.SortOrder.LayoutOrder
+			optLayout.Parent = optionsFrame
+
+			local optionButtons = {}
+			local function refresh()
+				local names = {}
+				for _, r in ipairs(RARITY_LABELS) do
+					local picked = shownRarity[r[2]] == true
+					if picked then table.insert(names, r[1]) end
+					local ob = optionButtons[r[2]]
+					if ob then
+						ob.Text = (picked and "✓  " or "      ") .. r[1]
+						ob.BackgroundColor3 = picked and Color3.fromRGB(50, 160, 90) or INACTIVE_COLOR
+					end
+				end
+				local label = #names == #RARITY_LABELS and "全部" or (#names > 0 and table.concat(names, "、") or "未选择")
+				dropBtn.Text = "显示背包里的水果等级:  " .. label .. (optionsFrame.Visible and "  ▲" or "  ▼")
+			end
+			local function savePick()
+				local list = {}
+				for _, r in ipairs(RARITY_LABELS) do
+					if shownRarity[r[2]] then list[#list + 1] = r[2] end
+				end
+				S.set(PICK_KEY, list)
+			end
+
+			for idx, r in ipairs(RARITY_LABELS) do
+				local ob = Instance.new("TextButton")
+				ob.Size = UDim2.new(1, 0, 0, 32)
+				ob.BackgroundColor3 = INACTIVE_COLOR
+				ob.Font = Enum.Font.GothamMedium
+				ob.TextSize = 14
+				ob.TextColor3 = Color3.fromRGB(255, 255, 255)
+				ob.LayoutOrder = idx
+				ob.Parent = optionsFrame
+				round(ob, 14)
+				optionButtons[r[2]] = ob
+				onClick(ob, function()
+					shownRarity[r[2]] = (not shownRarity[r[2]]) or nil
+					refresh()
+					savePick()
+				end)
+			end
+			onClick(dropBtn, function()
+				optionsFrame.Visible = not optionsFrame.Visible
+				refresh()
+			end)
+			refresh()
+
+			-- the saved pick is put back when the script starts
+			S.rows[#S.rows + 1] = { key = PICK_KEY, apply = function(v)
+				if type(v) ~= "table" then return end
+				for _, r in ipairs(RARITY_LABELS) do shownRarity[r[2]] = nil end
+				for _, name in ipairs(v) do shownRarity[name] = true end
+				refresh()
+			end }
+		end
+
 		-- 3b) 水果保存推送: when a fruit is stored by 保存水果, send it to the webhook (only Legendary / Mythical)
 		local fruitPushOn = false
 		local PUSH_RARITY = { Legendary = true, Mythical = true }
@@ -11745,7 +12211,7 @@ if isFarmGame then
 			if not httpRequest then return end
 			local lv = getLevel()
 			local embed = H.embed("FRUIT STORED", "Fruit Saved: " .. tostring(fruitName),
-				"Username : ||" .. player.Name .. "||\nLevel : " .. (lv and tostring(lv) or "?"),
+				"名字 : ||" .. player.Name .. "||\n等级 : " .. (lv and tostring(lv) or "?"),
 				{ { name = "Rarity", value = "```" .. tostring(rarity) .. "```", inline = true },
 				  { name = "Fruit", value = "```" .. tostring(fruitName) .. "```", inline = true } },
 				"Fruit Storage")
@@ -11764,7 +12230,7 @@ if isFarmGame then
 		shared.WindowUI_fruitStored = function(fruitName, rarity)
 			if fruitPushOn and PUSH_RARITY[rarity] then postFruit(fruitName, rarity) end
 		end
-		addToggle(wp, "水果保存推送(传说/神话)", false, function(state)
+		addToggle(wp, "水果保存(传说/神话)", false, function(state)
 			fruitPushOn = state
 			if state then
 				if string.match(urlBox.Text, "^https?://%S+$") == nil then
