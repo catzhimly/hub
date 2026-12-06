@@ -9,6 +9,42 @@ local RunService = game:GetService("RunService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
+-- 物品清单(每样东西 = { Name, Type, Count }):
+-- 游戏现在的 CommF_ "getInventory" 常常什么都不回,背包水果 / 背包武器就会显示"读取失败"。
+-- 照 Banana Cat 改用游戏自己的 ItemReplicationService + ItemConfig 读(Type 是 "Blox Fruit" / "Sword" / "Gun" ...;
+-- 水果的名字用 StorageKey,比如 "Flame-Flame")。读不到返回 nil
+-- (放在 shared 里,不多占一个 local)
+shared.WindowUI_itemList = function()
+	local RS = game:GetService("ReplicatedStorage")
+	local out = {}
+	local ok = pcall(function()
+		local IRS = require(RS:WaitForChild("ItemReplicationService", 5))
+		local IC = require(RS:WaitForChild("ItemConfig", 5))
+		local items = IRS:GetItems(IRS.KEYS.QUANTITY)
+		local n = 0
+		local function add(it)
+			n = n + 1
+			if n % 200 == 0 then task.wait() end -- 东西很多时也不会卡住游戏
+			if type(it) ~= "table" or not it.Value or it.Value <= 0 then return end
+			local okc, c = pcall(function() return IC.match(it.ItemId):unwrap() end)
+			if not okc or not c or not c.Display then return end
+			local cat = c.Display.Category
+			local key = c.Index and c.Index.StorageKey
+			local name
+			if cat == "Blox Fruit" then name = key or c.Display.Name else name = c.Display.Name or key end
+			local rar = c.Display.Rarity or c.Rarity or (c.Index and c.Index.Rarity) -- 可能没有, 没有就是 nil
+			out[#out + 1] = { Name = name or ("ItemId_" .. tostring(it.ItemId)), Type = cat, Count = it.Value, Rarity = rar }
+		end
+		if type(items) == "function" then
+			for a, b in items do add(type(b) == "table" and b or a) end
+		else
+			for _, it in pairs(items) do add(it) end
+		end
+	end)
+	if ok and #out > 0 then return out end
+	return nil
+end
+
 -- Settings
 local FULL_SIZE = UDim2.new(0.7, 0, 0.7, 0) -- 70% of the screen (max 800x600)
 local TITLE_HEIGHT = 34
@@ -2349,7 +2385,7 @@ shared.WindowUI_toast = showToast
 
 -- ===== Discord icon in the title bar (next to 小猫hub): click = copy the server link =====
 do
-	local DISCORD_LINK = "https://discord.gg/NFC96D9HQp"
+	local DISCORD_LINK = "https://discord.gg/ZNu5Tw5KyS"
 	local DISCORD_PNG_B64 = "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"
 
 	-- base64 -> bytes (Roblox has no built-in decoder)
@@ -7058,6 +7094,9 @@ if isFarmGame then -- only runs in the farm game ids (same as the 发育设置 t
 
 		-- inventory (same list the dev script reads: Name / Type / Count / Mastery / Rarity)
 		local function B()
+			-- 先用游戏现在的物品系统读(getInventory 常常什么都不回),读不到再试 getInventory
+			local list = shared.WindowUI_itemList and shared.WindowUI_itemList()
+			if list then return list end
 			local ok, inv = pcall(function() return CommF:InvokeServer("getInventory") end)
 			if ok and type(inv) == "table" then return inv end
 			return {}
@@ -11827,6 +11866,9 @@ if isFarmGame then
 		-- ===== what the 玩家主页 message shows =====
 		-- the whole inventory (the getInventory list: Name / Type / Count), not only what is in the backpack
 		local function readInventory()
+			-- 先用游戏现在的物品系统读(getInventory 常常什么都不回),读不到再试 getInventory
+			local list = shared.WindowUI_itemList and shared.WindowUI_itemList()
+			if list then return list end
 			local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
 			local commF = remotes and remotes:FindFirstChild("CommF_")
 			if not commF then return nil end
@@ -11836,9 +11878,9 @@ if isFarmGame then
 		end
 
 		-- "name, name x2, ..." sorted; cut so it fits in a Discord field (1024 characters)
-		local function joinLimited(parts)
+		local function joinLimited(parts, keepOrder)
 			if #parts == 0 then return "无" end
-			table.sort(parts)
+			if not keepOrder then table.sort(parts) end
 			local text = table.concat(parts, ", ")
 			if #text <= 1000 then return text end
 			local out, len = {}, 0
@@ -11975,6 +12017,7 @@ if isFarmGame then
 
 		-- name -> count of what is in the backpack list. getInventory first, then LoadFruit / LoadSword.
 		-- nil = the list could not be read at all (the hotbar is never used)
+		local rarityByName = {} -- 武器 / 水果名字 -> 游戏给的 Rarity (数字 0-4 或文字), 读得到才有
 		local function backpackCounts(kind, types)
 			local readOk = false
 			local inv = readInventory()
@@ -11985,6 +12028,7 @@ if isFarmGame then
 					if type(it) == "table" and it.Name then
 						seenTypes[tostring(it.Type)] = true
 						if types[it.Type] then
+							if it.Rarity ~= nil then rarityByName[it.Name] = it.Rarity end
 							counts[it.Name] = (counts[it.Name] or 0) + (tonumber(it.Count) or 1)
 						end
 					end
@@ -12029,26 +12073,96 @@ if isFarmGame then
 			return joinLimited(parts)
 		end
 
-		-- 背包水果: only the rarities picked in 显示背包里的水果等级 (a fruit whose rarity is unknown is always shown)
+		-- 背包水果: only the rarities picked in 显示背包里的水果等级.
+		-- 名字不带 "Fruit" (Bomb Fruit -> Bomb); 按等级排序 Mythical > Legendary > Rare > Uncommon > Common, 不标注等级;
+		-- 同一等级里按字母排序; 认不出等级的水果放最后
+		local RARITY_ORDER = { "Mythical", "Legendary", "Rare", "Uncommon", "Common" }
 		local function fruitListText()
+			local function shortFruitName(n) return (string.gsub(tostring(n), "%s*[Ff]ruit%s*$", "")) end
 			local counts = backpackCounts("LoadFruit", { ["Blox Fruit"] = true, Fruit = true })
 			if not counts then return "读取失败" end
-			local shown = {}
+			local byRarity, unknown = {}, {}
+			for _, r in ipairs(RARITY_ORDER) do byRarity[r] = {} end
 			for name, n in pairs(counts) do
 				local info = fruitInfo(name)
-				if not info or shownRarity[info.rarity] then
-					local label = info and info.name or name
-					shown[label] = (shown[label] or 0) + n
+				if not info then
+					unknown[shortFruitName(name)] = (unknown[shortFruitName(name)] or 0) + n
+				elseif shownRarity[info.rarity] then
+					local label = shortFruitName(info.name)
+					byRarity[info.rarity][label] = (byRarity[info.rarity][label] or 0) + n
 				end
 			end
-			return countsToText(shown)
+			local parts = {}
+			local function addGroup(map)
+				local list = {}
+				for label, n in pairs(map) do list[#list + 1] = { label, n } end
+				table.sort(list, function(x, y) return x[1] < y[1] end)
+				for _, e in ipairs(list) do
+					parts[#parts + 1] = e[2] > 1 and (e[1] .. " x" .. e[2]) or e[1]
+				end
+			end
+			for _, r in ipairs(RARITY_ORDER) do addGroup(byRarity[r]) end
+			addGroup(unknown)
+			return joinLimited(parts, true)
 		end
 
-		-- 背包武器: swords + guns of the backpack list
-		local function weaponListText()
+		-- 背包武器: swords + guns of the backpack list.
+		-- 和水果一样按等级排序 Mythical > Legendary > Rare > Uncommon > Common, 不标注等级, 同等级按字母排.
+		-- 等级的来源: 1) 游戏给的 Rarity (数字 0=Common ... 4=Mythical, 或文字)  2) 下面的 WEAPON_RARITY 名单 (可自己补)
+		-- 两边都查不到的武器放最后, 并在控制台 warn 出名字, 方便补进名单
+		local weaponListText
+		do
+		local WEAPON_RARITY = {
+			Mythical  = { "Cursed Dual Katana", "Dark Blade", "Soul Guitar", "Dragonstorm" },
+			Legendary = { "Tushita", "Yama", "Buddy Sword", "Canvander", "Hallow Scythe", "Spikey Trident", "True Triple Katana", "Dragon Trident" },
+			Rare      = {},
+			Uncommon  = {},
+			Common    = {},
+		}
+		local weaponRarityByName = {}
+		for rarity, list in pairs(WEAPON_RARITY) do
+			for _, n in ipairs(list) do weaponRarityByName[n] = rarity end
+		end
+		local RARITY_BY_NUMBER = { [0] = "Common", [1] = "Uncommon", [2] = "Rare", [3] = "Legendary", [4] = "Mythical" }
+		local function weaponRarity(name)
+			local v = rarityByName[name]
+			if type(v) == "number" then return RARITY_BY_NUMBER[v] end
+			if type(v) == "string" then
+				local low = string.lower(v)
+				for _, r in ipairs(RARITY_ORDER) do
+					if string.lower(r) == low then return r end
+				end
+			end
+			return weaponRarityByName[name]
+		end
+		local warnedWeapons = {}
+		weaponListText = function()
 			local counts = backpackCounts("LoadSword", { Sword = true, Gun = true })
 			if not counts then return "读取失败" end
-			return countsToText(counts)
+			local byRarity, unknown = {}, {}
+			for _, r in ipairs(RARITY_ORDER) do byRarity[r] = {} end
+			for name, n in pairs(counts) do
+				local r = weaponRarity(name)
+				local group = r and byRarity[r] or unknown
+				group[name] = (group[name] or 0) + n
+				if not r and not warnedWeapons[name] then
+					warnedWeapons[name] = true
+					warn("[WindowUI] 武器 " .. tostring(name) .. " 查不到等级, 放在最后 (可补进 WEAPON_RARITY)")
+				end
+			end
+			local parts = {}
+			local function addGroup(map)
+				local list = {}
+				for label, n in pairs(map) do list[#list + 1] = { label, n } end
+				table.sort(list, function(x, y) return x[1] < y[1] end)
+				for _, e in ipairs(list) do
+					parts[#parts + 1] = e[2] > 1 and (e[1] .. " x" .. e[2]) or e[1]
+				end
+			end
+			for _, r in ipairs(RARITY_ORDER) do addGroup(byRarity[r]) end
+			addGroup(unknown)
+			return joinLimited(parts, true)
+		end
 		end
 
 		local function buildEmbed()
@@ -12210,6 +12324,7 @@ if isFarmGame then
 			local httpRequest = request or http_request or (syn and syn.request) or (http and http.request)
 			if not httpRequest then return end
 			local lv = getLevel()
+			fruitName = string.gsub(tostring(fruitName), "%s*[Ff]ruit%s*$", "") -- Bomb Fruit -> Bomb
 			local embed = H.embed("FRUIT STORED", "Fruit Saved: " .. tostring(fruitName),
 				"名字 : ||" .. player.Name .. "||\n等级 : " .. (lv and tostring(lv) or "?"),
 				{ { name = "Rarity", value = "```" .. tostring(rarity) .. "```", inline = true },
