@@ -715,6 +715,53 @@ do
 		return math.max(page.AbsoluteCanvasSize.Y - page.AbsoluteWindowSize.Y, 0)
 	end
 
+	-- 常驻滚动条：内容超出窗口时一直显示，按住拖动即可上下滚
+	local barTrack = Instance.new("Frame")
+	barTrack.Name = "AlwaysScrollBar"
+	barTrack.AnchorPoint = Vector2.new(1, 0)
+	barTrack.Position = UDim2.new(1, -5, 0, 48)
+	barTrack.Size = UDim2.new(0, 10, 1, -60)
+	barTrack.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	barTrack.BackgroundTransparency = 0.85
+	barTrack.BorderSizePixel = 0
+	barTrack.Active = false
+	barTrack.ZIndex = 50
+	barTrack.Visible = false
+	barTrack.Parent = pages
+	round(barTrack, 5)
+
+	local barThumb = Instance.new("Frame")
+	barThumb.Name = "Thumb"
+	barThumb.BackgroundColor3 = Color3.fromRGB(235, 240, 255)
+	barThumb.BackgroundTransparency = 0.1
+	barThumb.BorderSizePixel = 0
+	barThumb.Active = false
+	barThumb.ZIndex = 51
+	barThumb.Parent = barTrack
+	round(barThumb, 5)
+
+	local function barMetrics(page)
+		local trackH = math.max(barTrack.AbsoluteSize.Y, 1)
+		local win = math.max(page.AbsoluteWindowSize.Y, 1)
+		local canvas = math.max(page.AbsoluteCanvasSize.Y, 1)
+		local thumbH = math.clamp(trackH * win / canvas, 40, trackH)
+		return trackH, thumbH
+	end
+
+	RunService.RenderStepped:Connect(function()
+		if not main.Visible then return end
+		local page = visiblePage()
+		if not page or maxScroll(page) <= 1 then
+			barTrack.Visible = false
+			return
+		end
+		local trackH, thumbH = barMetrics(page)
+		local frac = math.clamp(page.CanvasPosition.Y / maxScroll(page), 0, 1)
+		barThumb.Size = UDim2.new(1, 0, 0, thumbH)
+		barThumb.Position = UDim2.new(0, 0, 0, (trackH - thumbH) * frac)
+		barTrack.Visible = true
+	end)
+
 	local function setScroll(page, y)
 		page.CanvasPosition = Vector2.new(0, math.clamp(y, 0, maxScroll(page)))
 	end
@@ -742,12 +789,17 @@ do
 		local p = Vector2.new(input.Position.X, input.Position.Y) + GuiService:GetGuiInset()
 		local page = scrollTargetAt(p)
 		if not page then return end
+		local rh = shared.WindowUI_resizeHandle
+		if rh and rh.Visible and overGui(rh, p) then return end
 		stopCoast()
 		-- 按在右边滚动条那一条上：拖滚动条上下移动
 		local onBar = false
 		if page ~= sideScroll and maxScroll(page) > 0 then
 			local right = page.AbsolutePosition.X + page.AbsoluteSize.X
-			onBar = p.X >= right - 28 and p.X <= right + 16
+			local tp, ts = barTrack.AbsolutePosition, barTrack.AbsoluteSize
+			onBar = barTrack.Visible
+				and p.X >= right - 24 and p.X <= right + 10
+				and p.Y >= tp.Y - 6 and p.Y <= tp.Y + ts.Y + 6
 		end
 		active = {
 			input = input, page = page, started = false, bar = onBar,
@@ -785,8 +837,8 @@ do
 		if active.bar then
 			-- 滚动条往下拖 = 内容往下翻，按 内容高度/窗口高度 的比例换算
 			local pg = active.page
-			local win = math.max(pg.AbsoluteWindowSize.Y, 1)
-			local ratio = math.max(pg.AbsoluteCanvasSize.Y / win, 1)
+			local trackH, thumbH = barMetrics(pg)
+			local ratio = math.max(maxScroll(pg) / math.max(trackH - thumbH, 1), 1)
 			setScroll(pg, active.startCanvas + (y - active.startY) * ratio)
 			return
 		end
@@ -831,7 +883,7 @@ local function makePage(name)
 	page.Size = UDim2.new(1, 0, 1, 0)
 	page.BackgroundTransparency = 1
 	page.BorderSizePixel = 0
-	page.ScrollBarThickness = 5
+	page.ScrollBarThickness = 0
 	page.ScrollingDirection = Enum.ScrollingDirection.Y
 	page.ScrollingEnabled = false
 	page.ElasticBehavior = Enum.ElasticBehavior.WhenScrollable
@@ -1281,7 +1333,15 @@ local tabs = {}
 local tabCount = 0
 shared.WindowUI_subPages = {}
 
+local lastSub = {}
+
 local function showPage(name)
+	-- 离开前先记下每个分组当前停在哪个子页面
+	for title, g in pairs(shared.WindowUI_navGroups or {}) do
+		for _, e in ipairs(g.list) do
+			if e.page.Visible then lastSub[title] = e.page break end
+		end
+	end
 	local pp = pages:FindFirstChild("点数")
 	if pp then pp.Visible = false end
 	for _, sp in ipairs(shared.WindowUI_subPages) do sp.Visible = false end
@@ -1289,6 +1349,13 @@ local function showPage(name)
 		local active = (tabName == name)
 		data.page.Visible = active
 		data.button.BackgroundColor3 = active and ACTIVE_COLOR or INACTIVE_COLOR
+	end
+	-- 回到这个标签时, 显示上次停留的子页面, 而不是第一个
+	local remembered = lastSub[name]
+	local data = tabs[name]
+	if remembered and data and remembered ~= data.page then
+		data.page.Visible = false
+		remembered.Visible = true
 	end
 end
 
@@ -1317,6 +1384,7 @@ shared.WindowUI_nav = {}
 do
 	local N = shared.WindowUI_nav
 	local groups = {}
+	shared.WindowUI_navGroups = groups
 	local function titleOf(page)
 		for _, ch in ipairs(page:GetChildren()) do
 			if ch:IsA("TextLabel") and ch.LayoutOrder == 0 then return ch end
@@ -1325,6 +1393,32 @@ do
 	local STEP = 92
 	local strips = {}
 	local hookSwipe
+
+	local function switchSub(e, toPage)
+		local pos = e.strip.CanvasPosition.X
+		e.page.Visible = false
+		toPage.Visible = true
+		for _, o in ipairs(strips) do
+			if o.g == e.g and o.page == toPage and o.strip.Parent then
+				local function apply()
+					if not o.strip.Parent then return end
+					local winW = o.strip.AbsoluteSize.X
+					local maxX = math.max(o.strip.CanvasSize.X.Offset - winW, 0)
+					local x = pos
+					for i, it in ipairs(o.g.list) do
+						if it.page == toPage then
+							local bx = (i - 1) * STEP
+							if bx < x then x = bx end
+							if bx + 84 > x + winW then x = bx + 84 - winW end
+						end
+					end
+					o.strip.CanvasPosition = Vector2.new(math.clamp(x, 0, maxX), 0)
+				end
+				apply()
+				task.defer(apply)
+			end
+		end
+	end
 	local function rebuild(g)
 		for _, e in ipairs(g.list) do
 			local header = titleOf(e.page)
@@ -1365,8 +1459,7 @@ do
 					round(b, 13)
 					onClick(b, function()
 						if o.page == e.page then return end
-						e.page.Visible = false
-						o.page.Visible = true
+						switchSub(entry, o.page)
 					end)
 				end
 			end
@@ -1400,8 +1493,7 @@ do
 				end
 				local nextEntry = at and list[at + (dx > 0 and 1 or -1)]
 				if nextEntry then
-					d.e.page.Visible = false
-					nextEntry.page.Visible = true
+					switchSub(d.e, nextEntry.page)
 				end
 			end
 			task.delay(0.15, function() scrollDragged = false end)
@@ -5787,7 +5879,7 @@ if isFarmGame then
 	end)
 
 	local SABER_STEPS = {
-		{ pos = Vector3.new(-1206.91, 23.34, 221.65), wait = 0.5 },
+		{ pos = Vector3.new(-1206.94165, 25.51968, 219.002655), wait = 0.5 },
 		{ pos = Vector3.new(-1474.72, 60.84, 58.98), wait = 0.5 },
 		{ pos = Vector3.new(-1703.92, 30.83, 472.79), wait = 0.5 },
 		{ pos = Vector3.new(-1524.33, 24.54, -615.54), wait = 0.5 },
@@ -5897,6 +5989,22 @@ if isFarmGame then
 		return true
 	end
 
+	-- 获得saber / 二海前置 / 三海前置 共用:
+	-- 等级够了就直接去做, 发育开着也不用管(会自动暂停发育); 同时开多个就一个一个排队做
+	local function startJob(alive, needLevel, label)
+		if (getLevel() or 0) < needLevel then
+			showToast(label .. ": 到" .. needLevel .. "级后自动开始, 先继续原来的功能")
+			while alive() and (getLevel() or 0) < needLevel do task.wait(2) end
+		end
+		while alive() and shared.WindowUI_seaRunning do task.wait(1) end
+		if not alive() then return false end
+		shared.WindowUI_seaRunning = true
+		if mover.setRip then mover.setRip(false) end
+		if mover.stopItems then mover.stopItems() end
+		if shared.WindowUI_pauseFarm then shared.WindowUI_pauseFarm() end
+		return true
+	end
+
 	if shared.WindowUI_sea == 1 and shared.WindowUI_questPage then
 	local saberBtn
 	saberBtn, setSaberSwitch = addToggle(shared.WindowUI_questPage, "获得saber", false, function(state)
@@ -5908,24 +6016,18 @@ if isFarmGame then
 			if setBringNpc then setBringNpc(false) end
 			return
 		end
-		if (getLevel() or 0) < 200 then
-			showToast("等级没达到200级 刷不了")
-			task.defer(function() setSaberSwitch(false) end)
-			return
-		end
 		if hasTool("saber") then
 			showToast("背包里已有saber")
 			task.defer(function() setSaberSwitch(false) end)
 			return
 		end
-		if mover.setSea2 then mover.setSea2(false) end if mover.setSea3 then mover.setSea3(false) end if mover.setRip then mover.setRip(false) end
-		if mover.stopItems then mover.stopItems() end
-		if shared.WindowUI_pauseFarm then shared.WindowUI_pauseFarm() end
 		local myToken = saberToken
 		local function alive() return myToken == saberToken end
 
 		task.spawn(function()
+			if not startJob(alive, 200, "获得saber") then return end
 			local done = mover.runSteps("获得saber", SABER_STEPS, alive)
+			shared.WindowUI_seaRunning = nil
 			if not alive() then return end
 			if done then showToast("获得saber: 流程完成") end
 			setSaberSwitch(false)
@@ -5962,14 +6064,7 @@ if isFarmGame then
 			local function alive() return myToken == sea2Token end
 
 			task.spawn(function()
-				if (getLevel() or 0) < 700 then showToast("二海前置: 到700级后自动开始, 先继续原来的功能") end
-				while alive() and (getLevel() or 0) < 700 do task.wait(2) end
-				if not alive() then return end
-				if setSaberSwitch then setSaberSwitch(false) end
-				if mover.setSea3 then mover.setSea3(false) end if mover.setRip then mover.setRip(false) end
-				if mover.stopItems then mover.stopItems() end
-				if shared.WindowUI_pauseFarm then shared.WindowUI_pauseFarm() end
-				shared.WindowUI_seaRunning = true
+				if not startJob(alive, 700, "二海前置") then return end
 				mover.runSteps("二海前置", SEA2_STEPS, alive)
 				shared.WindowUI_seaRunning = nil
 				if not alive() then return end
@@ -6213,23 +6308,30 @@ if isFarmGame then
 				task.defer(function() setSea3(false) end)
 				return
 			end
-			if shared.WindowUI_sea == 1 then
-				showToast("先解锁二海")
-				task.defer(function() setSea3(false) end)
-				return
-			end
 			local myToken = sea3Token
 			local function alive() return myToken == sea3Token end
 
 			task.spawn(function()
-				if (getLevel() or 0) < 1500 then showToast("三海前置: 到1500级后自动开始, 先继续原来的功能") end
-				while alive() and (getLevel() or 0) < 1500 do task.wait(2) end
-				if not alive() then return end
-				if setSaberSwitch then setSaberSwitch(false) end
-				setSea2(false)
-				if mover.stopItems then mover.stopItems() end
-				if shared.WindowUI_pauseFarm then shared.WindowUI_pauseFarm() end
-				shared.WindowUI_seaRunning = true
+				if shared.WindowUI_sea == 1 then
+					-- 还在一海: 700级先做二海前置, 然后传送去二海; 到二海后脚本重新加载, 保存的三海前置会继续, 等1500级
+					if not startJob(alive, 700, "三海前置(先去二海)") then return end
+					mover.runSteps("二海前置", SEA2_STEPS, alive)
+					if alive() then
+						showToast("三海前置: 传送去二海")
+						pcall(function()
+							local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+							local commF = remotes and remotes:FindFirstChild("CommF_")
+							if commF then commF:InvokeServer("TravelDressrosa") end
+						end)
+						task.wait(8)
+					end
+					shared.WindowUI_seaRunning = nil
+					if not alive() then return end
+					showToast("三海前置: 没能传送去二海, 已关闭")
+					setSea3(false)
+					return
+				end
+				if not startJob(alive, 1500, "三海前置") then return end
 				local done = runSea3(alive)
 				shared.WindowUI_seaRunning = nil
 				if not alive() then return end
@@ -6577,7 +6679,7 @@ if isFarmGame then
 		shared.WindowUI_farmInternal = nil
 	end
 	do
-		local PRIORITY_KEYS = { "发育/打选中的Boss", "刷怪任务/获得saber", "换服/杀作者" }
+		local PRIORITY_KEYS = { "发育/打选中的Boss", "换服/杀作者" }
 		task.spawn(function()
 			while true do
 				task.wait(1)
@@ -6592,7 +6694,6 @@ if isFarmGame then
 						for _, k in ipairs(shared.WindowUI_itemJobKeys or {}) do if st[k] then busy = true end end
 						if not busy then
 							shared.WindowUI_farmPaused = nil
-							showToast("高优先级功能做完了, 继续发育")
 							shared.WindowUI_farmInternal = true
 							pcall(farmFn, true)
 							shared.WindowUI_farmInternal = nil
@@ -7147,7 +7248,6 @@ if isFarmGame then
 			["Auto Yama"] = "获得炎魔",
 			["Auto Tushita"] = "获得天羽",
 			["Auto TTK"] = "获得三刀",
-			["Auto Saber"] = "获得Saber",
 			["Auto Craft Item Shark Anchor"] = "合成船锚",
 			["Auto Yoru Mini"] = "获得小黑刀",
 			["Auto Yoru Mini (Hop Server)"] = "小黑刀换服",
@@ -7173,7 +7273,7 @@ if isFarmGame then
 		}
 		local MOVER_JOBS = {
 			["Auto Get Rainbow Haki"] = true, ["Auto Soul Guitar"] = true, ["Auto CDK"] = true, ["Auto Yama"] = true,
-			["Auto Tushita"] = true, ["Auto TTK"] = true, ["Auto Saber"] = true,
+			["Auto Tushita"] = true, ["Auto TTK"] = true,
 			["Auto Craft Item Shark Anchor"] = true, ["Auto Yoru Mini"] = true,
 		}
 		local jobKeys = {}
@@ -9225,21 +9325,6 @@ function SaberSword()
 		end
 	end
 end
-GetItemsSection.CreateToggle(
-	{ Title = "Auto Saber", Desc = nil, Default = Settings["Auto Saber"] or false },
-	function(g)
-		if g then
-			spawn(function()
-				while Settings["Auto Saber"] and (task.wait(0.1)) do
-					pcall(function()
-						SaberSword()
-					end)
-				end
-			end)
-		end
-		SaveSettings("Auto Saber", g)
-	end
-)
 function autoCraftSharkAnchor()
 	if CheckItemInventory("Shark Anchor") then
 		A.CreateNoti({ Title = "小猫hub", Desc = "已完成船锚", ShowTime = 5 })
@@ -12383,6 +12468,7 @@ resizeHandle.Text = ""
 resizeHandle.AutoButtonColor = false
 resizeHandle.ZIndex = 102
 resizeHandle.Parent = main
+shared.WindowUI_resizeHandle = resizeHandle
 
 for _, grip in ipairs({ { 9, 8 }, { 15, 14 }, { 21, 20 } }) do
 	local line = Instance.new("Frame")
