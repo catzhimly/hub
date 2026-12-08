@@ -5903,13 +5903,14 @@ if isFarmGame then
 		end
 	end)
 
-	local SABER_STEPS = {
+	-- 获得saber前置: 开门 / 火炬 / 杯子 / Sick Man / Rich Man / Mob Leader / Relic (最后一步之前的全部)
+	local SABER_PREREQ_STEPS = {
 		{ pos = Vector3.new(-1206.94165, 25.51968, 219.002655), wait = 0.5 },
 		{ pos = Vector3.new(-1474.72, 60.84, 58.98), wait = 0.5 },
 		{ pos = Vector3.new(-1703.92, 30.83, 472.79), wait = 0.5 },
 		{ pos = Vector3.new(-1524.33, 24.54, -615.54), wait = 0.5 },
 		{ pos = Vector3.new(-1300.05, 6.02, -802.66), wait = 0.5 },
-		{ pos = Vector3.new(-1679.42, 20.54, 170.97), face = { -0.00, -59.32, -0.00 }, clickUntil = "torch" },
+		{ pos = Vector3.new(-1679.42, 20.54, 170.97) },
 		{ pos = Vector3.new(1122.02, -0.02, 4387.93), face = { 0.00, 105.22, 0.00 }, torch = true, clicks = 1, wait = 5 },
 		{ pos = Vector3.new(1109.74, 6.09, 4402.37) },
 		{ pos = Vector3.new(1329.57, 48.36, -1287.90), face = { -41.69, 19.50, 3.50 }, cup = true, wait = 1 },
@@ -5918,8 +5919,77 @@ if isFarmGame then
 		{ pos = Vector3.new(-2877.00, 4.11 + 15.79, 5430.50), boss = "Mob Leader", dodgeXOffset = DODGE_X, dodgeZOffset = DODGE_Z },
 		{ pos = Vector3.new(-940.49, 27.30, 4114.55), interact = true, radius = 40, nearest = true, npc = "Rich Man", remote = { "ProQuestProgress", "RichSon" }, wait = 1 },
 		{ pos = Vector3.new(-1461.51, 42.10, 45.95), face = { -0.00, 39.80, -0.00 }, relic = true, clicks = 1 },
+	}
+
+	-- 最后一步: 直接打 Saber Expert
+	local SABER_BOSS_STEPS = {
 		{ boss = "Saber Expert", dodgeXOffset = DODGE_X, dodgeZOffset = DODGE_Z },
 	}
+
+	-- 获得saber前置 的记录文件: 前置做完就写一个, 背包/物品里有saber了就删掉
+	local SABER_PREREQ_FILE = shared.WindowUI_path("WindowUI_SaberPrereq.file")
+
+	local function prereqFileExists()
+		if type(isfile) ~= "function" then return false end
+		local ok, res = pcall(isfile, SABER_PREREQ_FILE)
+		if not (ok and res) then return false end
+		if type(readfile) == "function" then
+			local ok2, content = pcall(readfile, SABER_PREREQ_FILE)
+			if ok2 and content == "" then return false end -- 没有 delfile 时用清空代替删除
+		end
+		return true
+	end
+
+	local function markSaberPrereqDone()
+		if type(writefile) == "function" then
+			pcall(writefile, SABER_PREREQ_FILE, "done|" .. tostring(os.time()))
+		end
+	end
+
+	local function deleteSaberPrereqFile()
+		if not prereqFileExists() then return end
+		if type(delfile) == "function" then
+			pcall(delfile, SABER_PREREQ_FILE)
+		elseif type(writefile) == "function" then
+			pcall(writefile, SABER_PREREQ_FILE, "")
+		end
+	end
+
+	-- 物品里(Inventory 清单)或背包/手上有 saber
+	local function hasSaberAny()
+		return hasSaber() or hasTool("saber")
+	end
+
+	-- 前置是否已完成: 记录文件在, 或者 Jungle.Final 的门已经打开(Relic 已放好)
+	local function saberPrereqDone()
+		local doorOpen = false
+		if type(doorsaber) == "function" then
+			local ok, res = pcall(doorsaber)
+			doorOpen = ok and res == true
+		end
+		if doorOpen then
+			if not prereqFileExists() then markSaberPrereqDone() end
+			return true
+		end
+		return prereqFileExists()
+	end
+
+	-- 服务器里 Saber Expert 是否已经刷新(活着)
+	local function saberBossUp()
+		local ok, res = pcall(function() return bossIsAlive(findBossModel("Saber Expert", false)) end)
+		return ok and res == true
+	end
+
+	-- 记录文件还在、但背包/物品里已经有 saber 了: 删掉记录文件
+	task.spawn(function()
+		while true do
+			task.wait(10)
+			if prereqFileExists() then
+				local ok, has = pcall(hasSaberAny)
+				if ok and has then deleteSaberPrereqFile() end
+			end
+		end
+	end)
 
 	mover.runSteps = function(tag, steps, alive)
 			for i, step in ipairs(steps) do
@@ -6049,7 +6119,8 @@ if isFarmGame then
 			if setBringNpc then setBringNpc(false) end
 			return
 		end
-		if hasSaber() then
+		if hasSaberAny() then
+			deleteSaberPrereqFile()
 			showToast("背包里已有saber")
 			task.defer(function() setSaberSwitch(false) end)
 			return
@@ -6058,12 +6129,41 @@ if isFarmGame then
 		local function alive() return myToken == saberToken end
 
 		task.spawn(function()
-			if not startJob(alive, 200, "获得saber") then return end
-			local done = mover.runSteps("获得saber", SABER_STEPS, alive)
-			shared.WindowUI_seaRunning = nil
-			if not alive() then return end
-			if done then showToast("获得saber: 流程完成") end
-			setSaberSwitch(false)
+			-- A) 前置还没完成: 先走 获得saber前置, 做完写记录文件
+			if not saberPrereqDone() then
+				if not startJob(alive, 200, "获得saber") then return end
+				local done = mover.runSteps("获得saber", SABER_PREREQ_STEPS, alive)
+				shared.WindowUI_seaRunning = nil
+				if not alive() then return end
+				if not done then setSaberSwitch(false) return end
+				markSaberPrereqDone()
+			end
+
+			-- B) 前置已完成: Saber Expert 没刷新就先继续原功能(不占用也不暂停), 刷新了就去打
+			local lastToast = 0
+			while alive() do
+				if saberBossUp() then
+					if not startJob(alive, 200, "获得saber") then return end
+					mover.runSteps("获得saber", SABER_BOSS_STEPS, alive)
+					shared.WindowUI_seaRunning = nil
+					if not alive() then return end
+					-- 打完等 saber 到手(背包或物品里有)
+					local t0 = os.clock()
+					while alive() and not hasSaberAny() and os.clock() - t0 < 10 do task.wait(1) end
+					if not alive() then return end
+					if hasSaberAny() then
+						deleteSaberPrereqFile()
+						showToast("获得saber: 已拿到saber, 功能已关闭, 继续原功能")
+						setSaberSwitch(false)
+						return
+					end
+					showToast("获得saber: 还没拿到saber, 继续等 Saber Expert 刷新")
+				elseif os.clock() - lastToast > 60 then
+					lastToast = os.clock()
+					showToast("获得saber: 前置已完成, Saber Expert 还没刷新, 先继续原功能, 刷新后自动去打")
+				end
+				task.wait(2)
+			end
 		end)
 	end)
 	saberBtn.LayoutOrder = 1
