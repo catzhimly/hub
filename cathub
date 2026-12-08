@@ -743,11 +743,21 @@ do
 		local page = scrollTargetAt(p)
 		if not page then return end
 		stopCoast()
+		-- 按在右边滚动条那一条上：拖滚动条上下移动
+		local onBar = false
+		if page ~= sideScroll and maxScroll(page) > 0 then
+			local right = page.AbsolutePosition.X + page.AbsoluteSize.X
+			onBar = p.X >= right - 28 and p.X <= right + 16
+		end
 		active = {
-			input = input, page = page, started = false,
+			input = input, page = page, started = false, bar = onBar,
 			startY = input.Position.Y, startCanvas = page.CanvasPosition.Y,
 			lastY = input.Position.Y, lastT = os.clock(), velocity = 0,
 		}
+		if onBar then
+			active.started = true
+			scrollDragged = true
+		end
 	end)
 
 	UserInputService.InputChanged:Connect(function(input)
@@ -772,6 +782,14 @@ do
 		end
 
 		local y = input.Position.Y
+		if active.bar then
+			-- 滚动条往下拖 = 内容往下翻，按 内容高度/窗口高度 的比例换算
+			local pg = active.page
+			local win = math.max(pg.AbsoluteWindowSize.Y, 1)
+			local ratio = math.max(pg.AbsoluteCanvasSize.Y / win, 1)
+			setScroll(pg, active.startCanvas + (y - active.startY) * ratio)
+			return
+		end
 		local dy = active.startY - y
 		if not active.started and math.abs(dy) > TAP_MAX_MOVE then
 			active.started = true
@@ -797,7 +815,7 @@ do
 			local a = active
 			active = nil
 			if a.started then
-				if os.clock() - a.lastT < 0.1 then startCoast(a.page, a.velocity) end
+				if not a.bar and os.clock() - a.lastT < 0.1 then startCoast(a.page, a.velocity) end
 				task.delay(0.15, function() scrollDragged = false end)
 			end
 		end
@@ -1154,6 +1172,64 @@ end
 
 local noticePage = makePage("公告")
 local mainPage = makePage("发育设置")
+do
+	-- 选择武器（发育设置最上面），默认拳法。打怪/打Boss时按这里选的类型装备
+	local WEAPONS = {
+		{ label = "拳法", tip = "Melee" },
+		{ label = "刀", tip = "Sword" },
+		{ label = "水果", tip = "Blox Fruit" },
+	}
+	shared.WindowUI_weaponTip = "Melee"
+	local S = shared.WindowUI_save
+	local weaponKey = S.makeKey(mainPage, "选择武器")
+	local headBtn, listFrame
+	local function setWeapon(i, silent)
+		local w = WEAPONS[i]
+		if not w then return end
+		shared.WindowUI_weaponTip = w.tip
+		if headBtn then headBtn.Text = "选择武器:  " .. w.label end
+		if not silent then
+			S.set(weaponKey, i)
+			-- 手上本来就拿着武器：直接换成选的那种，不用等死亡/接任务
+			pcall(function()
+				local c = player.Character
+				local hum = c and c:FindFirstChildOfClass("Humanoid")
+				local held = c and c:FindFirstChildOfClass("Tool")
+				if not hum or hum.Health <= 0 or not held or held.ToolTip == w.tip then return end
+				for _, tool in ipairs(player.Backpack:GetChildren()) do
+					if tool:IsA("Tool") and tool.ToolTip == w.tip then
+						hum:EquipTool(tool)
+						return
+					end
+				end
+			end)
+		end
+	end
+	headBtn = addButton(mainPage, "选择武器:  " .. WEAPONS[1].label, function()
+		listFrame.Visible = not listFrame.Visible
+	end)
+	listFrame = Instance.new("Frame")
+	listFrame.Name = "WeaponList"
+	listFrame.Size = UDim2.new(1, 0, 0, 0)
+	listFrame.AutomaticSize = Enum.AutomaticSize.Y
+	listFrame.BackgroundTransparency = 1
+	listFrame.Visible = false
+	local listLayout = Instance.new("UIListLayout")
+	listLayout.Padding = UDim.new(0, 6)
+	listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	listLayout.Parent = listFrame
+	listFrame.Parent = mainPage
+	listFrame.LayoutOrder = #mainPage:GetChildren()
+	for i, w in ipairs(WEAPONS) do
+		addButton(listFrame, w.label, function()
+			setWeapon(i)
+			listFrame.Visible = false
+		end)
+	end
+	S.rows[#S.rows + 1] = { key = weaponKey, apply = function(v)
+		if WEAPONS[v] then setWeapon(v, true) end
+	end }
+end
 local farmPage = makePage("发育")
 do
 	local SEA_BY_ID = {
@@ -1163,6 +1239,38 @@ do
 	}
 	shared.WindowUI_sea = SEA_BY_ID[game.PlaceId] or SEA_BY_ID[game.GameId] or 1
 	shared.WindowUI_seaPageName = ({ "一海任务", "二海任务", "三海任务" })[shared.WindowUI_sea]
+end
+do
+	-- 需要从固定入口进、固定出口出的区域。所有移动（打Boss/刷任务/捡水果/宝箱/浆果）都走这里：
+	-- 目标在区域里、人在外面 -> 先飞到 entry 停住，直到被传进去
+	-- 人在区域里、目标在外面 -> 先飞到 exit 停住，直到被传出去
+	local ZONES = {
+		{
+			sea = 1, name = "Underwater City",
+			inZone = function(p) return p.X > 58000 and p.X < 64000 and p.Z > 0 and p.Z < 3500 end,
+			entry = Vector3.new(4050.31104, -1.68800354, -1814.12402),
+			exit = Vector3.new(61170.0469, -2, 1952.83398),
+		},
+		{
+			-- 二海诅咒船：1250-1349 级任务、Cursed Captain
+			sea = 2, name = "Cursed Ship",
+			inZone = function(p) return p.X > -1500 and p.X < 3500 and p.Z > 30000 and p.Z < 36000 end,
+			entry = Vector3.new(-6496.89795, 89.0350037, -116.509003),
+			exit = Vector3.new(920.478027, 154.901001, 32838.9648),
+		},
+	}
+	shared.WindowUI_zones = ZONES
+	shared.WindowUI_zoneGoal = function(fromPos, destPos)
+		if not fromPos or not destPos then return nil end
+		for _, z in ipairs(ZONES) do
+			if z.sea == shared.WindowUI_sea then
+				local fromIn, destIn = z.inZone(fromPos), z.inZone(destPos)
+				if fromIn and not destIn then return z.exit, "exit", z end
+				if destIn and not fromIn then return z.entry, "entry", z end
+			end
+		end
+		return nil
+	end
 end
 local prePage = makePage(shared.WindowUI_seaPageName)
 local playerPage = makePage("玩家")
@@ -3725,8 +3833,11 @@ do
 		local myPos = root.Position
 		local function collect(container, include)
 			if not container or not include then return end
+			local bossOnly = shared.WindowUI_bossOnlyTarget
 			for _, model in ipairs(container:GetChildren()) do
 				if model == char then continue end
+				-- 打Boss时只打Boss，不打路上/旁边的NPC
+				if bossOnly and container.Name == "Enemies" and model.Name ~= bossOnly then continue end
 				local tRoot = model:FindFirstChild("HumanoidRootPart")
 				local tHum = model:FindFirstChildOfClass("Humanoid")
 				if tRoot and tHum and tHum.Health > 0 then
@@ -3959,7 +4070,9 @@ do
 				local candidates = {}
 				for i = 1, #enemyList do
 					local enemy = enemyList[i]
-					if enemy:IsA("Model") and not IsNoBringMob(enemy) and (not onlyFn or onlyFn(enemy)) then
+					local bossOnly = shared.WindowUI_bossOnlyTarget
+					if enemy:IsA("Model") and not IsNoBringMob(enemy) and (not onlyFn or onlyFn(enemy))
+						and (not bossOnly or enemy.Name == bossOnly) then
 						local c = GetBringMobsParts(enemy)
 						if c and c.hum.Health > 0 then
 							local distance = (c.root.Position - feet).Magnitude
@@ -4036,7 +4149,7 @@ do
 		local p = CORNERS[math.floor(t / (LAP_TIME / 4)) % 4 + 1]
 		return p[1], p[2]
 	end
-	addToggle(mainPage, "躲避技能", false, function(state)
+	addToggle(mainPage, "转圈圈", false, function(state)
 		shared.WindowUI_dodge.enabled = state
 	end)
 	do
@@ -4701,7 +4814,7 @@ if isFarmGame then
 			keyword = "fishman warrior",
 			mobName = "Fishman Warrior",
 			preSteps = {
-				{ pos = Vector3.new(4050.31104, -1.68800354, -1814.12402), wait = 2, unlessInCity = true },
+				{ pos = Vector3.new(4050.31104, -1.68800354, -1814.12402), untilCity = true, unlessInCity = true },
 				{ pos = Vector3.new(61403.95, 25.01, 1632.32) },
 			},
 			points = {
@@ -4717,7 +4830,7 @@ if isFarmGame then
 			keyword = "fishman commando",
 			mobName = "Fishman Commando",
 			preSteps = {
-				{ pos = Vector3.new(4050.31104, -1.68800354, -1814.12402), wait = 2, unlessInCity = true },
+				{ pos = Vector3.new(4050.31104, -1.68800354, -1814.12402), untilCity = true, unlessInCity = true },
 				{ pos = Vector3.new(61403.95, 25.01, 1632.32) },
 			},
 			points = {
@@ -4946,7 +5059,7 @@ if isFarmGame then
 		return best
 	end
 
-	local function pickStage()
+	local function pickStageAuto()
 		local level = getLevel() or 1
 		if isThirdSea() then
 			return pickFrom(THIRD_SEA_STAGES, level)
@@ -4957,6 +5070,62 @@ if isFarmGame then
 		end
 		if level > SEA1_CAP_LEVEL then level = SEA1_CAP_LEVEL end
 		return pickFrom(STAGES, level)
+	end
+
+	-- 「测试」任务选择：放在 webhook(账号) 页（只有那一页名单里的名字才看得到），选了哪个任务就按哪个刷；
+	-- 选「自动」或者不是名单里的人 -> 跟原来一样按等级自动选
+	local testStage = nil
+
+	local function pickStage()
+		if testStage then return testStage end
+		return pickStageAuto()
+	end
+
+	shared.WindowUI_buildTestPicker = function(wp)
+		local list = isThirdSea() and THIRD_SEA_STAGES or (isSecondSea() and SECOND_SEA_STAGES or STAGES)
+		local S = shared.WindowUI_save
+		local testKey = S.makeKey(wp, "测试")
+		local headBtn, listFrame
+		local function label(st)
+			return "Lv" .. tostring(st.minLevel) .. "  " .. tostring(st.mobName)
+		end
+		local function setTest(st, silent)
+			testStage = st
+			if headBtn then headBtn.Text = "测试:  " .. (st and label(st) or "自动(按等级)") end
+			if not silent then S.set(testKey, st and st.mobName or "") end
+		end
+		headBtn = addButton(wp, "测试:  自动(按等级)", function()
+			listFrame.Visible = not listFrame.Visible
+		end)
+		headBtn.LayoutOrder = 90000
+		listFrame = Instance.new("Frame")
+		listFrame.Name = "TestQuestList"
+		listFrame.Size = UDim2.new(1, 0, 0, 0)
+		listFrame.AutomaticSize = Enum.AutomaticSize.Y
+		listFrame.BackgroundTransparency = 1
+		listFrame.Visible = false
+		local lay = Instance.new("UIListLayout")
+		lay.Padding = UDim.new(0, 6)
+		lay.SortOrder = Enum.SortOrder.LayoutOrder
+		lay.Parent = listFrame
+		listFrame.Parent = wp
+		listFrame.LayoutOrder = 90001
+		addButton(listFrame, "自动(按等级)", function()
+			setTest(nil)
+			listFrame.Visible = false
+		end)
+		for _, st in ipairs(list) do
+			addButton(listFrame, label(st), function()
+				setTest(st)
+				listFrame.Visible = false
+			end)
+		end
+		S.rows[#S.rows + 1] = { key = testKey, apply = function(v)
+			if type(v) ~= "string" or v == "" then setTest(nil, true) return end
+			for _, st in ipairs(list) do
+				if st.mobName == v then setTest(st, true) return end
+			end
+		end }
 	end
 
 	local function holdAt(root, pos)
@@ -4974,6 +5143,7 @@ if isFarmGame then
 	end)
 
 	local CITY_EXIT_POS = Vector3.new(61170.0469, -2, 1952.83398)
+	local CITY_ENTRY_POS = Vector3.new(4050.31104, -1.68800354, -1814.12402)
 	local CITY_EXIT_WAIT = 2
 	local function posInCity(pos)
 		return pos ~= nil and pos.X > 58000 and pos.X < 64000 and pos.Z > 0 and pos.Z < 3500
@@ -4996,35 +5166,13 @@ if isFarmGame then
 		local target = realTarget
 		local exiting = false
 
+		-- 进出 Underwater City / 诅咒船：先去入口/出口停住，等传送
 		do
 			local c0 = player.Character
 			local r0 = c0 and c0:FindFirstChild("HumanoidRootPart")
-			if not realTarget or not r0 then
-				exitPhase = nil
-			else
-				local inCity = posInCity(r0.Position)
-				if not inCity or posInCity(realTarget) then
-					exitPhase = nil
-				elseif exitPhase == nil then
-					if (r0.Position - CITY_EXIT_POS).Magnitude > 30 then
-						exitPhase = "fly"
-					else
-						exitPhase = "wait"
-						exitWaitUntil = os.clock() + CITY_EXIT_WAIT
-					end
-				end
-				if exitPhase == "fly" then
-					target, exiting = CITY_EXIT_POS, true
-					if (r0.Position - CITY_EXIT_POS).Magnitude <= (shared.WindowUI_flySpeed or FARM_SPEED) * dt + 0.5 then
-						exitPhase = "wait"
-						exitWaitUntil = os.clock() + CITY_EXIT_WAIT
-					end
-				elseif exitPhase == "wait" then
-					target, exiting = CITY_EXIT_POS, true
-					if os.clock() >= exitWaitUntil then
-						exitPhase, exiting, target = "done", false, realTarget
-					end
-				end
+			if realTarget and r0 and shared.WindowUI_zoneGoal then
+				local zg = shared.WindowUI_zoneGoal(r0.Position, realTarget)
+				if zg then target, exiting = zg, true end
 			end
 		end
 
@@ -5050,10 +5198,11 @@ if isFarmGame then
 			return
 		end
 		local delta = target - root.Position
-		local step = (shared.WindowUI_flySpeed or FARM_SPEED) * dt
+		local step = (mover.speedOverride or shared.WindowUI_flySpeed or FARM_SPEED) * dt
 		if delta.Magnitude <= step then
 			holdAt(root, target)
 			mover.arrived = true
+			mover.speedOverride = nil
 		else
 			holdAt(root, root.Position + delta.Unit * step)
 		end
@@ -5124,13 +5273,15 @@ if isFarmGame then
 	end
 
 	local function equipMelee()
+		if os.clock() < (shared.WindowUI_respawnUntil or 0) then return end
+		local tip = shared.WindowUI_weaponTip or "Melee"
 		local c = player.Character
 		local hum = c and c:FindFirstChildOfClass("Humanoid")
 		if not hum or hum.Health <= 0 then return end
 		local held = c:FindFirstChildOfClass("Tool")
-		if held and held.ToolTip == "Melee" then return end
+		if held and held.ToolTip == tip then return end
 		for _, tool in ipairs(player.Backpack:GetChildren()) do
-			if tool:IsA("Tool") and tool.ToolTip == "Melee" then
+			if tool:IsA("Tool") and tool.ToolTip == tip then
 				hum:EquipTool(tool)
 				return
 			end
@@ -5377,45 +5528,173 @@ if isFarmGame then
 
 	local bossFighting = 0
 	local fightingBossName = nil
+
+	player.CharacterAdded:Connect(function()
+		task.wait(1.05)
+		for _ = 1, 6 do
+			if not (bossFighting > 0 or mover.target ~= nil) then return end
+			pcall(equipMelee)
+			local c = player.Character
+			local held = c and c:FindFirstChildOfClass("Tool")
+			if held and held.ToolTip == (shared.WindowUI_weaponTip or "Melee") then return end
+			task.wait(0.5)
+		end
+	end)
+
+	-- 打Boss躲技能（原理照搬 Banana Cat 的 Auto Dodge Skill）。打Boss时自动开启，不受「转圈圈」开关控制：
+	-- Boss 放技能时，会在 Boss 的部件下面生成 BodyGyro / BodyPosition / KiBlastFireShort，
+	-- 技能放完这些对象就被删掉。所以监听 Enemies 的 DescendantAdded，
+	-- 一出现就飞到 Boss 正上方 DODGE_UP 格，等这个对象消失（最多 DODGE_MAX_TIME 秒）再回去。
+	local SKILL_MARKERS = { BodyGyro = true, BodyPosition = true, KiBlastFireShort = true }
+	local DODGE_UP = 200
+	local DODGE_MAX_TIME = 14
+	local bossSkillDodging = false
+	task.spawn(function()
+		local enemies = workspace:WaitForChild("Enemies")
+		enemies.DescendantAdded:Connect(function(obj)
+			if bossSkillDodging then return end
+			if bossFighting <= 0 or not fightingBossName then return end
+			if not SKILL_MARKERS[obj.Name] then return end
+			local p = obj.Parent
+			local model = p and p.Parent
+			if not model or model.Name ~= fightingBossName then return end
+			bossSkillDodging = true
+			local t0 = os.clock()
+			repeat
+				task.wait()
+			until not obj.Parent or os.clock() - t0 > DODGE_MAX_TIME or bossFighting <= 0
+			if os.clock() - t0 < 2 then
+				task.wait(0.5)
+			end
+			-- 技能结束后在上面多等 0.5 秒再下去打
+			task.wait(0.5)
+			bossSkillDodging = false
+		end)
+	end)
+
+	-- 有些Boss不能直接飞过去，要先走入口点（跟发育里接 FishmanQuest 走的是同一个点）
+	local BOSS_ENTRY = {
+		["Fishman Lord"] = {
+			entry = Vector3.new(4050.31104, -1.68800354, -1814.12402),
+			-- 到了入口点后，一直检测角色是不是已经进了 Underwater City，进了就直接飞去打
+			skipIf = function(p) return p.X > 58000 and p.X < 64000 and p.Z > 0 and p.Z < 3500 end,
+			timeout = 15,
+		},
+	}
+	local function goBossEntry(name, alive)
+		local e = BOSS_ENTRY[name]
+		if not e then return end
+		local c = player.Character
+		local root = c and c:FindFirstChild("HumanoidRootPart")
+		if not root or (e.skipIf and e.skipIf(root.Position)) then return end
+		local function inCity()
+			local c2 = player.Character
+			local r2 = c2 and c2:FindFirstChild("HumanoidRootPart")
+			return r2 ~= nil and e.skipIf(r2.Position)
+		end
+		mover.target = e.entry
+		mover.arrived = false
+		-- 先飞到入口点（不限时间，路远也要飞到为止）
+		while alive() and not mover.arrived and not inCity() do
+			if mover.target ~= e.entry then
+				mover.target = e.entry
+				mover.arrived = false
+			end
+			task.wait(0.1)
+		end
+		-- 到了入口点后检测有没有进 Underwater City，最多等 timeout 秒
+		local deadline = os.clock() + (e.timeout or 15)
+		while alive() and not inCity() and os.clock() < deadline do
+			task.wait(0.1)
+		end
+		if not alive() then return end
+		if inCity() then
+			-- 进城了：清掉入口点目标，交给 fightBoss 直接飞去 Boss
+			mover.target = nil
+			mover.arrived = false
+		end
+	end
+
+	local BOSS_NEAR = 80
+	local DODGE_DOWN_SPEED = 195
 	local function fightBoss(name, alive, dodgeY, dodgeXOffset, noBring, dodgeZOffset)
 		bossFighting += 1
 		fightingBossName = name
+		shared.WindowUI_bossOnlyTarget = name
 		pcall(equipMelee)
+		goBossEntry(name, alive)
 		if setBringNpc then setBringNpc(not noBring) end
 		if setAutoAttack then setAutoAttack(true) end
 		local seen = false
 		local lastDeep = 0
 		local lastToast = os.clock()
-		local dodgeUntil = 0
 		local dodging = false
 		local dodgeOn = false
 		while alive() do
-			dodgeOn = shared.WindowUI_dodge.enabled == true
+			dodgeOn = true
+			-- 打需要入口的Boss（Fishman Lord）时角色死了：复活后不在城里，就重新从入口点进去
+			local entryInfo = BOSS_ENTRY[name]
+			if entryInfo and os.clock() >= (shared.WindowUI_respawnUntil or 0) then
+				local myC = player.Character
+				local myR = myC and myC:FindFirstChild("HumanoidRootPart")
+				local myH = myC and myC:FindFirstChildOfClass("Humanoid")
+				if myR and myH and myH.Health > 0 and not entryInfo.skipIf(myR.Position) then
+					if setBringNpc then setBringNpc(false) end
+					shared.WindowUI_bossOnlyTarget = name
+					goBossEntry(name, alive)
+					if not alive() then break end
+					if setBringNpc then setBringNpc(not noBring) end
+					mover.arrived = false
+				end
+			end
+			-- 还没进城（正在复活、死了、或者入口没传送成功）就不要往 Boss 那边飞，下一轮再走入口
+			if entryInfo then
+				local myC = player.Character
+				local myR = myC and myC:FindFirstChild("HumanoidRootPart")
+				local myH = myC and myC:FindFirstChildOfClass("Humanoid")
+				if not myR or not myH or myH.Health <= 0 or not entryInfo.skipIf(myR.Position) then
+					task.wait(0.1)
+					continue
+				end
+			end
 			local deep = os.clock() - lastDeep > 3
 			if deep then lastDeep = os.clock() end
 			local m = findBossModel(name, deep)
 			if bossIsAlive(m) then
 				local root = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart
 				if root then
+					-- 离Boss还远（在路上）：只打Boss不打NPC；到了Boss附近（水平距离 BOSS_NEAR 内）：NPC也一起打
+					do
+						local myC = player.Character
+						local myR = myC and myC:FindFirstChild("HumanoidRootPart")
+						local near = false
+						if myR then
+							local d = Vector3.new(myR.Position.X - root.Position.X, 0, myR.Position.Z - root.Position.Z).Magnitude
+							near = d <= BOSS_NEAR
+						end
+						shared.WindowUI_bossOnlyTarget = (not near) and name or nil
+					end
 					if not seen then
 						seen = true
 						mover.arrived = false
 						showToast("打Boss: 找到 " .. name .. "，开始打")
 					end
-					if dodgeOn and bossUsingSkill(m) then
+					if dodgeOn and bossSkillDodging then
 						if not dodging then
 							dodging = true
 							if setBringNpc then setBringNpc(false) end
+							-- 往上躲：直接瞬移上去
+							mover.speedOverride = nil
+							mover.arrived = true
 						end
-						dodgeUntil = os.clock() + 1
-					end
-					if dodgeOn and os.clock() < dodgeUntil then
-						local cx, cz = shared.WindowUI_dodge.unit()
-						mover.target = Vector3.new(root.Position.X + math.abs(dodgeXOffset or DODGE_X) * cx, dodgeY or (root.Position.Y + BOSS_HEIGHT), root.Position.Z + math.abs(dodgeZOffset or DODGE_Z) * cz)
+						mover.target = root.Position + Vector3.new(0, DODGE_UP, 0)
 					else
 						if dodging then
 							dodging = false
 							if setBringNpc and not noBring then setBringNpc(true) end
+							-- 躲完下去：不瞬移，用 DODGE_DOWN_SPEED 的速度飞下去
+							mover.speedOverride = DODGE_DOWN_SPEED
+							mover.arrived = false
 						end
 						mover.target = root.Position + Vector3.new(0, BOSS_HEIGHT, 0)
 					end
@@ -5431,6 +5710,8 @@ if isFarmGame then
 		if setAutoAttack then setAutoAttack(false) end
 		if setBringNpc then setBringNpc(false) end
 		fightingBossName = nil
+		shared.WindowUI_bossOnlyTarget = nil
+		mover.speedOverride = nil
 		bossFighting -= 1
 	end
 
@@ -6177,6 +6458,16 @@ if isFarmGame then
 					elseif step.always or step.unlessInCity or far then
 						if not alive() then return end
 						moveTo(step.pos)
+						if step.untilCity then
+							local deadline = os.clock() + 15
+							while alive() and os.clock() < deadline do
+								local c2 = player.Character
+								local r2 = c2 and c2:FindFirstChild("HumanoidRootPart")
+								local p2 = r2 and r2.Position
+								if p2 and p2.X > 58000 and p2.X < 64000 and p2.Z > 0 and p2.Z < 3500 then break end
+								task.wait(0.1)
+							end
+						end
 						if step.wait then
 							local untilTime = os.clock() + step.wait
 							while alive() and os.clock() < untilTime do task.wait(0.1) end
@@ -6360,7 +6651,7 @@ if isFarmGame then
 	task.spawn(function()
 		local reported = {}
 		while true do
-			if farmPage.Visible then
+			if farmPage.Visible or shared.WindowUI_killAllOn then
 				local ok = pcall(function()
 					local found = {}
 					local n = 0
@@ -6486,7 +6777,9 @@ if isFarmGame then
 	end)
 	pcall(refreshBossList, true)
 
+	local setKillAll
 	_, setBossSwitch = addToggle(farmPage, "打选中的Boss", false, function(state)
+		if state and setKillAll then setKillAll(false) end
 		bossToken += 1
 		mover.target = nil
 		mover.facing = nil
@@ -6516,6 +6809,78 @@ if isFarmGame then
 			setBossSwitch(false)
 		end)
 	end)
+
+
+	-- 刷怪页最下面：杀全部Boss。按服务器里有的Boss，每次打离自己最近的一个，打完再找下一个最近的；
+	-- 没有Boss时就在原地挂机等刷新
+	do
+		local killAllToken = 0
+		local killAllBtn
+		killAllBtn, setKillAll = addToggle(farmPage, "杀全部Boss", false, function(state)
+			killAllToken += 1
+			shared.WindowUI_killAllOn = state or nil
+			mover.target = nil
+			mover.facing = nil
+			if not state then
+				if setAutoAttack then setAutoAttack(false) end
+				if setBringNpc then setBringNpc(false) end
+				return
+			end
+			if shared.WindowUI_pauseFarm then shared.WindowUI_pauseFarm() end
+			if setSaberSwitch then setSaberSwitch(false) end
+			if setBossSwitch then setBossSwitch(false) end
+			if mover.setSea2 then mover.setSea2(false) end
+			if mover.setSea3 then mover.setSea3(false) end
+			if mover.setRip then mover.setRip(false) end
+			if mover.stopItems then mover.stopItems() end
+
+			local myToken = killAllToken
+			local function alive() return myToken == killAllToken end
+			task.spawn(function()
+				local idlePos = nil
+				while alive() do
+					local c = player.Character
+					local me = c and c:FindFirstChild("HumanoidRootPart")
+					local hum = c and c:FindFirstChildOfClass("Humanoid")
+					if not me or not hum or hum.Health <= 0 or os.clock() < (shared.WindowUI_respawnUntil or 0) then
+						task.wait(0.5)
+						continue
+					end
+					local best, bestDist = nil, math.huge
+					for _, b in ipairs(listServerBosses()) do
+						local r = b.model and (b.model:FindFirstChild("HumanoidRootPart") or b.model.PrimaryPart)
+						local d = r and (r.Position - me.Position).Magnitude or (math.huge / 2)
+						if not best or d < bestDist then best, bestDist = b, d end
+					end
+					if best then
+						idlePos = nil
+						local name = best.name
+						local t0 = os.clock()
+						-- 20 秒内一直没出现/已经被别人打掉，就换下一个
+						local function bossAlive()
+							if not alive() then return false end
+							if os.clock() - t0 > 20 and not bossIsAlive(findBossModel(name, false)) then return false end
+							return true
+						end
+						fightBoss(name, bossAlive, nil, DODGE_X, true, DODGE_Z)
+						if not alive() then return end
+						task.wait(1)
+					else
+						-- 服务器暂时没有Boss：原地挂机等刷新
+						if setAutoAttack then setAutoAttack(false) end
+						if setBringNpc then setBringNpc(false) end
+						if not idlePos then
+							idlePos = me.Position
+							mover.target = idlePos
+							mover.arrived = false
+						end
+						task.wait(2)
+					end
+				end
+			end)
+		end)
+		killAllBtn.LayoutOrder = 100000
+	end
 
 	if shared.WindowUI_hopPage then
 		local ripToken = 0
@@ -10069,6 +10434,7 @@ if isFarmGame then
 	end
 
 	local FRUIT_CITY_EXIT = Vector3.new(61170.0469, -2, 1952.83398)
+	local FRUIT_CITY_ENTRY = Vector3.new(4050.31104, -1.68800354, -1814.12402)
 	local FRUIT_CITY_WAIT = 2
 	local function fruitPosInCity(pos)
 		return pos ~= nil and pos.X > 58000 and pos.X < 64000 and pos.Z > 0 and pos.Z < 3500
@@ -10103,31 +10469,18 @@ if isFarmGame then
 			hum:ChangeState(Enum.HumanoidStateType.Physics)
 			setCharCollide(char, false)
 
-			if not (fruitPosInCity(hrp.Position) and not fruitPosInCity(handle.Position)) then
-				fruitExitPhase = nil
-			elseif fruitExitPhase == nil then
-				if (hrp.Position - FRUIT_CITY_EXIT).Magnitude > 30 then
-					fruitExitPhase = "fly"
-				else
-					fruitExitPhase = "wait"
-					fruitExitUntil = os.clock() + FRUIT_CITY_WAIT
-				end
-			end
-			if fruitExitPhase == "fly" then
+			-- 进出 Underwater City / 诅咒船：先去入口/出口停住，等传送
+			local zg = shared.WindowUI_zoneGoal and shared.WindowUI_zoneGoal(hrp.Position, handle.Position)
+			if zg then
 				if not flightVel or flightVel.Parent ~= hrp then setupFlight(hrp) end
-				local toExit = FRUIT_CITY_EXIT - hrp.Position
-				if toExit.Magnitude <= (shared.WindowUI_flySpeed or FRUIT_FLY_SPEED) * dt + 0.5 then
-					hrp.CFrame = CFrame.new(FRUIT_CITY_EXIT)
+				local speed = shared.WindowUI_flySpeed or FRUIT_FLY_SPEED
+				local toZ = zg - hrp.Position
+				if toZ.Magnitude <= speed * dt + 0.5 then
+					hrp.CFrame = CFrame.new(zg)
 					flightVel.VectorVelocity = Vector3.zero
-					fruitExitPhase = "wait"
-					fruitExitUntil = os.clock() + FRUIT_CITY_WAIT
 				else
-					flightVel.VectorVelocity = toExit.Unit * (shared.WindowUI_flySpeed or FRUIT_FLY_SPEED)
+					flightVel.VectorVelocity = toZ.Unit * speed
 				end
-				return
-			elseif fruitExitPhase == "wait" then
-				if flightVel and flightVel.Parent == hrp then flightVel.VectorVelocity = Vector3.zero end
-				if os.clock() >= fruitExitUntil then fruitExitPhase = "done" end
 				return
 			end
 
@@ -10394,30 +10747,10 @@ if isFarmGame then
 			local goal = dest
 			local step = (shared.WindowUI_flySpeed or CHEST_SPEED) * dt
 
-			if not inCityPos(hrp.Position) or inCityPos(dest) then
-				exitPhase = nil
-			elseif exitPhase == nil then
-				if (hrp.Position - CITY_EXIT_POS).Magnitude > 30 then
-					exitPhase = "fly"
-				else
-					exitPhase = "wait"
-					exitUntil = now + CITY_EXIT_WAIT
-				end
-			end
-			if exitPhase == "fly" then
-				goal = CITY_EXIT_POS
-				if (hrp.Position - CITY_EXIT_POS).Magnitude <= step + 0.5 then
-					exitPhase = "wait"
-					exitUntil = now + CITY_EXIT_WAIT
-				end
-			elseif exitPhase == "wait" then
-				goal = CITY_EXIT_POS
-				if now >= exitUntil then
-					exitPhase = "done"
-					goal = dest
-				end
-			end
-			local exiting = exitPhase == "fly" or exitPhase == "wait"
+			-- 进出 Underwater City / 诅咒船：先去入口/出口停住，等传送
+			local zg = shared.WindowUI_zoneGoal and shared.WindowUI_zoneGoal(hrp.Position, dest)
+			if zg then goal = zg end
+			local exiting = zg ~= nil
 
 			local rot = hrp.CFrame.Rotation
 			local delta = goal - hrp.Position
@@ -10611,30 +10944,10 @@ if isFarmGame then
 			local goal = dest
 			local step = (shared.WindowUI_flySpeed or BERRY_SPEED) * dt
 
-			if not inCityPos(hrp.Position) or inCityPos(dest) then
-				exitPhase = nil
-			elseif exitPhase == nil then
-				if (hrp.Position - CITY_EXIT_POS).Magnitude > 30 then
-					exitPhase = "fly"
-				else
-					exitPhase = "wait"
-					exitUntil = now + CITY_EXIT_WAIT
-				end
-			end
-			if exitPhase == "fly" then
-				goal = CITY_EXIT_POS
-				if (hrp.Position - CITY_EXIT_POS).Magnitude <= step + 0.5 then
-					exitPhase = "wait"
-					exitUntil = now + CITY_EXIT_WAIT
-				end
-			elseif exitPhase == "wait" then
-				goal = CITY_EXIT_POS
-				if now >= exitUntil then
-					exitPhase = "done"
-					goal = dest
-				end
-			end
-			local exiting = exitPhase == "fly" or exitPhase == "wait"
+			-- 进出 Underwater City / 诅咒船：先去入口/出口停住，等传送
+			local zg = shared.WindowUI_zoneGoal and shared.WindowUI_zoneGoal(hrp.Position, dest)
+			if zg then goal = zg end
+			local exiting = zg ~= nil
 
 			local rot = hrp.CFrame.Rotation
 			local delta = goal - hrp.Position
@@ -11124,6 +11437,16 @@ if nameAllowed() then
 	local HttpService = game:GetService("HttpService")
 	local webhookPage = makePage("webhook(账号)")
 	addTab("webhook(账号)", webhookPage)
+	-- 测试：选要刷的任务
+	task.spawn(function()
+		for _ = 1, 100 do
+			if shared.WindowUI_buildTestPicker then
+				pcall(shared.WindowUI_buildTestPicker, webhookPage)
+				return
+			end
+			task.wait(0.1)
+		end
+	end)
 
 	local lastSend = 0
 	local cflameBtn
