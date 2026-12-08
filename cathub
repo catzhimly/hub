@@ -956,7 +956,7 @@ do
 	local FILE = shared.WindowUI_path("WindowUI_Save.json")
 	local S = { data = {}, toggles = {}, rows = {}, used = {}, seq = 0, pending = false }
 	shared.WindowUI_save = S
-	S.jobKeys = { ["刷怪任务/获得saber"] = true, ["刷怪任务/二海前置"] = true, ["刷怪任务/三海前置"] = true, ["发育/发育"] = true, ["发育/打选中的Boss"] = true }
+	S.jobKeys = { ["刷怪任务/获得saber"] = true, ["刷怪任务/二海前置"] = true, ["刷怪任务/三海前置"] = true, ["发育/刷等"] = true, ["发育/打选中的Boss"] = true }
 	S.canFile = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
 
 	if S.canFile then
@@ -4000,7 +4000,7 @@ do
 	end)
 
 	local auraToken = 0
-	local JOB_KEYS = { "发育/发育", "发育/打选中的Boss", "刷怪任务/获得saber", "刷怪任务/二海前置", "刷怪任务/三海前置" }
+	local JOB_KEYS = { "发育/刷等", "发育/打选中的Boss", "刷怪任务/获得saber", "刷怪任务/二海前置", "刷怪任务/三海前置" }
 	local function anyJobOn()
 		local st = shared.WindowUI_toggleStates or {}
 		for _, k in ipairs(JOB_KEYS) do
@@ -5403,6 +5403,18 @@ if isFarmGame then
 	local function equipCup() return equipByName("cup") end
 	local function equipRelic() return equipByName("relic") end
 
+	-- 检测背包(Inventory 清单, 跟 webhook 读背包同一套逻辑), 不是物品栏里拿在手上/Backpack里的Tool
+	local function readInventoryList()
+		local list = shared.WindowUI_itemList and shared.WindowUI_itemList()
+		if list then return list end
+		local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+		local commF = remotes and remotes:FindFirstChild("CommF_")
+		if not commF then return nil end
+		local ok, inv = pcall(function() return commF:InvokeServer("getInventory") end)
+		if ok and type(inv) == "table" and next(inv) ~= nil then return inv end
+		return nil
+	end
+
 	local function hasTool(word)
 		local function isIt(t)
 			return t:IsA("Tool") and string.find(string.lower(t.Name), word, 1, true) ~= nil
@@ -5417,6 +5429,19 @@ if isFarmGame then
 			if isIt(t) then return true end
 		end
 		return false
+	end
+
+	local function hasSaber()
+		local inv = readInventoryList()
+		if inv then
+			for _, it in pairs(inv) do
+				if type(it) == "table" and it.Name and string.lower(tostring(it.Name)) == "saber" then
+					return true
+				end
+			end
+			return false
+		end
+		return hasTool("saber")
 	end
 
 	local function getCommF()
@@ -5920,6 +5945,14 @@ if isFarmGame then
 						remoteDone = ok
 					end
 				end
+				if step.travel then
+					task.wait(0.4)
+					local commF = getCommF()
+					if commF then
+						local ok, res = pcall(function() return commF:InvokeServer(step.travel) end)
+						print("[WindowUI] step " .. i .. " travel " .. tostring(step.travel) .. " -> ok=" .. tostring(ok) .. ", result=" .. tostring(res))
+					end
+				end
 				if step.interact and (not remoteDone or step.interactAlso) then
 					task.wait(0.4)
 					local n = interactNearby(step.radius or 25, step.nearest, step.npc)
@@ -6016,7 +6049,7 @@ if isFarmGame then
 			if setBringNpc then setBringNpc(false) end
 			return
 		end
-		if hasTool("saber") then
+		if hasSaber() then
 			showToast("背包里已有saber")
 			task.defer(function() setSaberSwitch(false) end)
 			return
@@ -6040,11 +6073,16 @@ if isFarmGame then
 		local SEA1_PLACES = { [2753915549] = true, [85211729168715] = true }
 		local sea2Token = 0
 		local sea2Btn, setSea2
+		-- Experienced Captain 对话用的 CommF_ 参数; 如果你抓到的不一样, 只改这一行
+		local SEA2_CAPTAIN_REMOTE = { "DressrosaQuestProgress", "Dialogue" }
 		local SEA2_STEPS = {
 			{ pos = Vector3.new(4875.81, 10.62, 719.20), remote = { "DressrosaQuestProgress", "Detective" }, interact = true, interactAlso = true, radius = 40, nearest = true, wait = 1 },
 			{ pos = Vector3.new(1291.34, 23.65, -1359.42), face = { 0.00, 46.05, -0.00 }, key = true, clicks = 1, wait = 1 },
 			{ boss = "Ice Admiral", dodgeXOffset = DODGE_X, dodgeZOffset = DODGE_Z },
 			{ pos = Vector3.new(-1133.93, 9.78, 1718.48), toast = "已解锁二海" },
+			-- 跟 Experienced Captain 对话(CommF_), 然后传送去二海
+			{ npc = "Experienced Captain", remote = SEA2_CAPTAIN_REMOTE, interact = true, interactAlso = true, radius = 40, nearest = true, wait = 1.5 },
+			{ travel = "TravelDressrosa", toast = "二海前置: 传送去二海", wait = 8 },
 		}
 		sea2Btn, setSea2 = addToggle(shared.WindowUI_questPage, "二海前置", false, function(state)
 			sea2Token += 1
@@ -6313,21 +6351,9 @@ if isFarmGame then
 
 			task.spawn(function()
 				if shared.WindowUI_sea == 1 then
-					-- 还在一海: 700级先做二海前置, 然后传送去二海; 到二海后脚本重新加载, 保存的三海前置会继续, 等1500级
-					if not startJob(alive, 700, "三海前置(先去二海)") then return end
-					mover.runSteps("二海前置", SEA2_STEPS, alive)
-					if alive() then
-						showToast("三海前置: 传送去二海")
-						pcall(function()
-							local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
-							local commF = remotes and remotes:FindFirstChild("CommF_")
-							if commF then commF:InvokeServer("TravelDressrosa") end
-						end)
-						task.wait(8)
-					end
-					shared.WindowUI_seaRunning = nil
+					-- 还在一海: 三海前置不会去做二海前置, 先单独开「二海前置」去二海
 					if not alive() then return end
-					showToast("三海前置: 没能传送去二海, 已关闭")
+					showToast("三海前置: 现在在一海, 请先到二海(开二海前置)再开三海前置")
 					setSea3(false)
 					return
 				end
@@ -6584,6 +6610,19 @@ if isFarmGame then
 			end
 		end
 
+		-- 做完saber/二海/三海等任务后恢复刷等时, 角色还停在原地, 先飞到刷怪区域再开打
+		local AREA_FAR = 250
+		local function flyToFarmArea(st)
+			local pos = (st.points and st.points[1]) or findAreaPos(st) or st.questPos
+			if not pos then return end
+			local c = player.Character
+			local root = c and c:FindFirstChild("HumanoidRootPart")
+			if not root or (root.Position - pos).Magnitude <= AREA_FAR then return end
+			if setAutoAttack then setAutoAttack(false) end
+			if setBringNpc then setBringNpc(false) end
+			moveTo(pos)
+		end
+
 		task.spawn(function()
 			while alive() do
 				pcall(equipMelee)
@@ -6631,9 +6670,11 @@ if isFarmGame then
 					if questTaken then
 						goToQuest(stage)
 						if not alive() then return end
+						flyToFarmArea(stage)
+						if not alive() then return end
 						if setAutoAttack then setAutoAttack(true) end
 					elseif alive() then
-						showToast("发育: 接任务失败，检查任务名和等级")
+						showToast("刷等: 接任务失败，检查任务名和等级")
 						task.wait(3)
 					end
 				else
@@ -6667,12 +6708,12 @@ if isFarmGame then
 			end
 		end)
 	end
-	local _, setFarmSwitch = addToggle(farmPage, "发育", false, farmFn)
+	local _, setFarmSwitch = addToggle(farmPage, "刷等", false, farmFn)
 	shared.WindowUI_setFarmSwitch = setFarmSwitch
 
 	shared.WindowUI_pauseFarm = function()
 		local st = shared.WindowUI_toggleStates or {}
-		if not st["发育/发育"] or shared.WindowUI_farmPaused then return end
+		if not st["发育/刷等"] or shared.WindowUI_farmPaused then return end
 		shared.WindowUI_farmPaused = os.clock()
 		shared.WindowUI_farmInternal = true
 		pcall(farmFn, false)
@@ -6686,7 +6727,7 @@ if isFarmGame then
 				local t = shared.WindowUI_farmPaused
 				if t and os.clock() - t > 2 then
 					local st = shared.WindowUI_toggleStates or {}
-					if not st["发育/发育"] then
+					if not st["发育/刷等"] then
 						shared.WindowUI_farmPaused = nil
 					else
 						local busy = (shared.WindowUI_coreFighting or shared.WindowUI_raidOn or shared.WindowUI_shopActive or shared.WindowUI_seaRunning) and true or false
@@ -7094,9 +7135,9 @@ if isFarmGame then
 			return scanRaid(workspace:FindFirstChild("Enemies")) or scanRaid(game:GetService("ReplicatedStorage"))
 		end
 
-		local JOB_KEYS = { "发育/发育", "发育/打选中的Boss", "刷怪任务/获得saber", "刷怪任务/二海前置", "刷怪任务/三海前置", "换服/杀作者" }
+		local JOB_KEYS = { "发育/刷等", "发育/打选中的Boss", "刷怪任务/获得saber", "刷怪任务/二海前置", "刷怪任务/三海前置", "换服/杀作者" }
 		local function setJob(key, state)
-			if key == "发育/发育" then if setFarmSwitch then setFarmSwitch(state) end
+			if key == "发育/刷等" then if setFarmSwitch then setFarmSwitch(state) end
 			elseif key == "发育/打选中的Boss" then if setBossSwitch then setBossSwitch(state) end
 			elseif key == "刷怪任务/获得saber" then if setSaberSwitch then setSaberSwitch(state) end
 			elseif key == "刷怪任务/二海前置" then if mover.setSea2 then mover.setSea2(state) end
