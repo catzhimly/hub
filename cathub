@@ -2015,7 +2015,7 @@ addToggle(playerPage, "飞行开关", false, function(state)
 	end
 end)
 
-addValueRow(playerPage, "飞行速度(stud/秒)", FLY_MIN, FLY_MAX, FLY_STEP,
+addValueRow(playerPage, "飞行速度（速度）", FLY_MIN, FLY_MAX, FLY_STEP,
 	function() return flySpeed end,
 	function(v) flySpeed = v end)
 
@@ -6525,7 +6525,7 @@ if isFarmGame then
 			function mover.sw.mobRootOf(m)
 				return m and (m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart)
 			end
-			function mover.sw.nearestMob(name)
+			function mover.sw.nearestMob(name, skipped)
 				local me = myRoot()
 				if not me then return nil end
 				local wanted = mover.sw.normN(name)
@@ -6535,7 +6535,7 @@ if isFarmGame then
 					local best, bestD
 					if container then
 						for _, m in ipairs(container:GetChildren()) do
-							if m:IsA("Model") and mover.sw.normN(m.Name) == wanted and bossIsAlive(m) then
+							if m:IsA("Model") and mover.sw.normN(m.Name) == wanted and not (skipped and skipped[m]) and bossIsAlive(m) then
 								local r = mover.sw.mobRootOf(m)
 								if r then
 									local d = (r.Position - me.Position).Magnitude
@@ -6597,10 +6597,14 @@ if isFarmGame then
 				end
 				local current, lastPos, floorY
 				local waiting = false
+				-- 跟刷等一样: 飞到怪那里 1 秒血量还是满的(没掉血), 就跳过这只去打下一只
+				local SKIP_AFTER = 1
+				local skipped = setmetatable({}, { __mode = "k" })
+				local mobSince, checkedMob
 				while alive() and not shouldStop() do
 					hookKills()
 					if not (current and bossIsAlive(current)) then
-						current = mover.sw.nearestMob(name)
+						current = mover.sw.nearestMob(name, skipped)
 						floorY = nil
 						if current then
 							waiting = false
@@ -6628,6 +6632,19 @@ if isFarmGame then
 								mover.arrived = false
 							end
 						end
+					end
+					if current and r and bossIsAlive(current) and mover.arrived then
+						mobSince = mobSince or os.clock()
+						if checkedMob ~= current and os.clock() - mobSince >= SKIP_AFTER then
+							checkedMob = current
+							local hum = current:FindFirstChildOfClass("Humanoid")
+							if hum and hum.Health >= hum.MaxHealth then
+								skipped[current] = true
+								current, mobSince = nil, nil
+							end
+						end
+					else
+						mobSince = nil
 					end
 					task.wait(0.1)
 				end
