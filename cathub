@@ -1827,8 +1827,8 @@ addValueRow(playerPage, "跳跃高度", JUMP_MIN, JUMP_MAX, JUMP_STEP,
 	function(v) jumpValue = v; applyJump() end)
 
 local flyEnabled = false
-local flySpeed = 1
-local FLY_MIN, FLY_MAX, FLY_STEP = 1, 50, 1
+local flySpeed = 100 -- 单位: stud/秒
+local FLY_MIN, FLY_MAX, FLY_STEP = 10, 250, 10
 local flyConn = nil
 local flyObjects = {}
 
@@ -1979,12 +1979,13 @@ local function startFly()
 	bv.Parent = root
 	flyObjects = { bg, bv }
 
-	flyConn = RunService.Heartbeat:Connect(function()
+	flyConn = RunService.Heartbeat:Connect(function(dt)
 		if not hum.Parent then return end
 		bg.CFrame = workspace.CurrentCamera.CFrame
 		bv.Velocity = Vector3.new(0, 0, 0)
 		if hum.MoveDirection.Magnitude > 0 then
-			char:TranslateBy(hum.MoveDirection * flySpeed)
+			-- 速度按 stud/秒 给: 每帧移动 速度 * dt, 不受帧率影响
+			char:TranslateBy(hum.MoveDirection * flySpeed * dt)
 		end
 	end)
 end
@@ -2014,7 +2015,7 @@ addToggle(playerPage, "飞行开关", false, function(state)
 	end
 end)
 
-addValueRow(playerPage, "飞行速度", FLY_MIN, FLY_MAX, FLY_STEP,
+addValueRow(playerPage, "飞行速度(stud/秒)", FLY_MIN, FLY_MAX, FLY_STEP,
 	function() return flySpeed end,
 	function(v) flySpeed = v end)
 
@@ -3976,7 +3977,6 @@ do
 		task.spawn(function()
 			if not setupRemotes() then
 				attackLoopRunning = false
-				showToast("自动攻击: 找不到攻击用的 Remote，这个游戏不支持")
 				return
 			end
 			while FASTATTACK_MOBS or FASTATTACK_PLAYERS do
@@ -4468,7 +4468,6 @@ do
 			SaveAutoExecute(state)
 			if state then
 				if not QueueFunction then
-					showToast("未检测到队列API，跳服后无法自动执行")
 					return
 				end
 				QueueReExecute()
@@ -4482,7 +4481,6 @@ do
 			task.wait()
 			if autoExecute then
 				if not QueueFunction then
-					showToast("未检测到队列API，跳服后无法自动执行")
 					return
 				end
 				pcall(function() writefile(FLAG_FILE, "true") end)
@@ -5680,11 +5678,16 @@ if isFarmGame then
 			repeat
 				task.wait()
 			until not obj.Parent or os.clock() - t0 > DODGE_MAX_TIME or bossFighting <= 0
-			if os.clock() - t0 < 2 then
+			if model.Name == "rip_indra" then
+				-- rip_indra: 技能结束后在上面等 1 秒再下去打
+				task.wait(1)
+			else
+				if os.clock() - t0 < 2 then
+					task.wait(0.5)
+				end
+				-- 技能结束后在上面多等 0.5 秒再下去打
 				task.wait(0.5)
 			end
-			-- 技能结束后在上面多等 0.5 秒再下去打
-			task.wait(0.5)
 			bossSkillDodging = false
 		end)
 	end)
@@ -5697,10 +5700,43 @@ if isFarmGame then
 			skipIf = function(p) return p.X > 58000 and p.X < 64000 and p.Z > 0 and p.Z < 3500 end,
 			timeout = 15,
 		},
+		-- Don Swan: 从 entry 进去, 打完从 exit 出来 (没有 skipIf = 不检测区域, 到了入口点等 wait 秒就算进去了)
+		["Don Swan"] = {
+			entry = Vector3.new(-287.85, 305.93, 592.80),
+			exit = Vector3.new(2284.47, 15.25, 910.49),
+			wait = 3,
+		},
 	}
 	local function goBossEntry(name, alive)
 		local e = BOSS_ENTRY[name]
 		if not e then return end
+		if not e.skipIf then
+			-- 没有区域检测的入口: 已经在 Boss 附近(已经进去了)就不用再走入口
+			local bm = findBossModel(name, false)
+			local br = bossIsAlive(bm) and (bm:FindFirstChild("HumanoidRootPart") or bm.PrimaryPart)
+			local myC = player.Character
+			local myR = myC and myC:FindFirstChild("HumanoidRootPart")
+			if br and myR then
+				local d = Vector3.new(myR.Position.X - br.Position.X, 0, myR.Position.Z - br.Position.Z).Magnitude
+				if d < 300 then return end
+			end
+			mover.target = e.entry
+			mover.arrived = false
+			while alive() and not mover.arrived do
+				if mover.target ~= e.entry then
+					mover.target = e.entry
+					mover.arrived = false
+				end
+				task.wait(0.1)
+			end
+			local untilT = os.clock() + (e.wait or 3)
+			while alive() and os.clock() < untilT do task.wait(0.1) end
+			if alive() then
+				mover.target = nil
+				mover.arrived = false
+			end
+			return
+		end
 		local c = player.Character
 		local root = c and c:FindFirstChild("HumanoidRootPart")
 		if not root or (e.skipIf and e.skipIf(root.Position)) then return end
@@ -5732,6 +5768,24 @@ if isFarmGame then
 		end
 	end
 
+	-- 打完 Boss 要从指定点离开的(比如 Don Swan): 飞到 exit 点, 到了等一下
+	function mover.goBossExit(name, alive)
+		local e = BOSS_ENTRY[name]
+		if not e or not e.exit then return end
+		showToast("打Boss: " .. name .. " 打完了, 从出口离开")
+		mover.target = e.exit
+		mover.arrived = false
+		while alive() and not mover.arrived do
+			if mover.target ~= e.exit then
+				mover.target = e.exit
+				mover.arrived = false
+			end
+			task.wait(0.1)
+		end
+		local untilT = os.clock() + (e.exitWait or 3)
+		while alive() and os.clock() < untilT do task.wait(0.1) end
+	end
+
 	local BOSS_NEAR = 80
 	local DODGE_DOWN_SPEED = 195
 	local function fightBoss(name, alive, dodgeY, dodgeXOffset, noBring, dodgeZOffset)
@@ -5747,11 +5801,43 @@ if isFarmGame then
 		local lastToast = os.clock()
 		local dodging = false
 		local dodgeOn = false
+		local wasDead = false
+		local floorY = nil -- rip_indra: 飞到 Boss 旁边后记下当时的高度, 之后不会比这个低
 		while alive() do
 			dodgeOn = true
+			-- rip_indra: 打的时候死了 -> 结束这次战斗, 外面会重新去跟 King Red Head 对话再来打
+			if name == "rip_indra" then
+				local dC = player.Character
+				local dH = dC and dC:FindFirstChildOfClass("Humanoid")
+				if dH and dH.Health <= 0 then
+					shared.WindowUI_indraTalked = nil
+					shared.WindowUI_indraKilled = nil
+					showToast("打Boss: rip_indra 战斗中死了, 复活后重新去跟 King Red Head 对话")
+					break
+				end
+			end
+			-- 没有区域检测的入口(Don Swan): 角色死了, 复活后重新从入口点进去
+			do
+				local ei = BOSS_ENTRY[name]
+				if ei and not ei.skipIf then
+					local myC = player.Character
+					local myH = myC and myC:FindFirstChildOfClass("Humanoid")
+					if myH and myH.Health <= 0 then
+						wasDead = true
+					elseif wasDead and myH and myH.Health > 0 and os.clock() >= (shared.WindowUI_respawnUntil or 0) then
+						wasDead = false
+						if setBringNpc then setBringNpc(false) end
+						shared.WindowUI_bossOnlyTarget = name
+						goBossEntry(name, alive)
+						if not alive() then break end
+						if setBringNpc then setBringNpc(not noBring) end
+						mover.arrived = false
+					end
+				end
+			end
 			-- 打需要入口的Boss（Fishman Lord）时角色死了：复活后不在城里，就重新从入口点进去
 			local entryInfo = BOSS_ENTRY[name]
-			if entryInfo and os.clock() >= (shared.WindowUI_respawnUntil or 0) then
+			if entryInfo and entryInfo.skipIf and os.clock() >= (shared.WindowUI_respawnUntil or 0) then
 				local myC = player.Character
 				local myR = myC and myC:FindFirstChild("HumanoidRootPart")
 				local myH = myC and myC:FindFirstChildOfClass("Humanoid")
@@ -5765,7 +5851,7 @@ if isFarmGame then
 				end
 			end
 			-- 还没进城（正在复活、死了、或者入口没传送成功）就不要往 Boss 那边飞，下一轮再走入口
-			if entryInfo then
+			if entryInfo and entryInfo.skipIf then
 				local myC = player.Character
 				local myR = myC and myC:FindFirstChild("HumanoidRootPart")
 				local myH = myC and myC:FindFirstChildOfClass("Humanoid")
@@ -5813,10 +5899,20 @@ if isFarmGame then
 							mover.speedOverride = DODGE_DOWN_SPEED
 							mover.arrived = false
 						end
-						mover.target = root.Position + Vector3.new(0, BOSS_HEIGHT, 0)
+						local ty = root.Position.Y + BOSS_HEIGHT
+						if name == "rip_indra" then
+							if floorY and ty < floorY then ty = floorY end
+							if mover.arrived and not floorY then
+								local myC2 = player.Character
+								local myR2 = myC2 and myC2:FindFirstChild("HumanoidRootPart")
+								if myR2 then floorY = myR2.Position.Y end
+							end
+						end
+						mover.target = Vector3.new(root.Position.X, ty, root.Position.Z)
 					end
 				end
 			elseif seen then
+				if name == "rip_indra" then shared.WindowUI_indraKilled = os.clock() end
 				break
 			elseif os.clock() - lastToast > 20 then
 				lastToast = os.clock()
@@ -5826,9 +5922,11 @@ if isFarmGame then
 		end
 		if setAutoAttack then setAutoAttack(false) end
 		if setBringNpc then setBringNpc(false) end
-		fightingBossName = nil
 		shared.WindowUI_bossOnlyTarget = nil
 		mover.speedOverride = nil
+		-- 只有 Boss 真的打死了(seen 且循环正常结束)才走出口, 中途被关掉不走
+		if seen and alive() then mover.goBossExit(name, alive) end
+		fightingBossName = nil
 		bossFighting -= 1
 	end
 
@@ -5903,13 +6001,55 @@ if isFarmGame then
 		end
 	end)
 
-	local SABER_STEPS = {
+	-- 步骤进度存档: 每做完一步, 就把"已经完成的步数"写进文件;
+	-- 关掉功能再开启(或者重进游戏)时, 从文件里记的最后一步的下一步继续.
+	-- 文件里同时记了账号 UserId, 换号不会读到别人的进度.
+	mover.prog = {}
+	function mover.prog.fileOf(key)
+		return shared.WindowUI_path("WindowUI_Progress_" .. key .. ".file")
+	end
+	function mover.prog.uid()
+		local ok, v = pcall(function() return player.UserId end)
+		return ok and tostring(v) or "0"
+	end
+	function mover.prog.read(key, tag)
+		if type(isfile) ~= "function" or type(readfile) ~= "function" then return 0 end
+		local f = mover.prog.fileOf(key)
+		local ok, has = pcall(isfile, f)
+		if not (ok and has) then return 0 end
+		local ok2, raw = pcall(readfile, f)
+		if not (ok2 and type(raw) == "string") then return 0 end
+		local id, n, _, fileTag = string.match(raw, "^(%d+)|(%d+)|(%d+)|?(.*)$")
+		if id ~= mover.prog.uid() then return 0 end
+		-- 带标记的进度(比如击杀数记的是服务器 JobId): 标记不一样(换服了)就重置
+		if tag and fileTag ~= tag then return 0 end
+		return tonumber(n) or 0
+	end
+	function mover.prog.write(key, n, tag)
+		if type(writefile) ~= "function" then return end
+		pcall(writefile, mover.prog.fileOf(key), mover.prog.uid() .. "|" .. tostring(n) .. "|" .. tostring(os.time()) .. "|" .. tostring(tag or ""))
+	end
+	function mover.prog.clear(key)
+		local f = mover.prog.fileOf(key)
+		if type(delfile) == "function" then
+			if type(isfile) == "function" then
+				local ok, has = pcall(isfile, f)
+				if ok and has then pcall(delfile, f) end
+			end
+		elseif type(writefile) == "function" then
+			pcall(writefile, f, "")
+		end
+	end
+
+	-- 获得saber前置: 开门 / 火炬 / 杯子 / Sick Man / Rich Man / Mob Leader / Relic (最后一步之前的全部)
+	local SaberKit = {}
+	SaberKit.PREREQ_STEPS = {
 		{ pos = Vector3.new(-1206.94165, 25.51968, 219.002655), wait = 0.5 },
 		{ pos = Vector3.new(-1474.72, 60.84, 58.98), wait = 0.5 },
 		{ pos = Vector3.new(-1703.92, 30.83, 472.79), wait = 0.5 },
 		{ pos = Vector3.new(-1524.33, 24.54, -615.54), wait = 0.5 },
 		{ pos = Vector3.new(-1300.05, 6.02, -802.66), wait = 0.5 },
-		{ pos = Vector3.new(-1679.42, 20.54, 170.97), face = { -0.00, -59.32, -0.00 }, clickUntil = "torch" },
+		{ pos = Vector3.new(-1679.42, 20.54, 170.97) },
 		{ pos = Vector3.new(1122.02, -0.02, 4387.93), face = { 0.00, 105.22, 0.00 }, torch = true, clicks = 1, wait = 5 },
 		{ pos = Vector3.new(1109.74, 6.09, 4402.37) },
 		{ pos = Vector3.new(1329.57, 48.36, -1287.90), face = { -41.69, 19.50, 3.50 }, cup = true, wait = 1 },
@@ -5918,11 +6058,91 @@ if isFarmGame then
 		{ pos = Vector3.new(-2877.00, 4.11 + 15.79, 5430.50), boss = "Mob Leader", dodgeXOffset = DODGE_X, dodgeZOffset = DODGE_Z },
 		{ pos = Vector3.new(-940.49, 27.30, 4114.55), interact = true, radius = 40, nearest = true, npc = "Rich Man", remote = { "ProQuestProgress", "RichSon" }, wait = 1 },
 		{ pos = Vector3.new(-1461.51, 42.10, 45.95), face = { -0.00, 39.80, -0.00 }, relic = true, clicks = 1 },
+	}
+
+	-- 最后一步: 直接打 Saber Expert
+	SaberKit.BOSS_STEPS = {
 		{ boss = "Saber Expert", dodgeXOffset = DODGE_X, dodgeZOffset = DODGE_Z },
 	}
 
-	mover.runSteps = function(tag, steps, alive)
-			for i, step in ipairs(steps) do
+	-- 获得saber前置 的记录文件: 前置做完就写一个, 背包/物品里有saber了就删掉
+	SaberKit.FILE = shared.WindowUI_path("WindowUI_SaberPrereq.file")
+
+	function SaberKit.fileExists()
+		if type(isfile) ~= "function" then return false end
+		local ok, res = pcall(isfile, SaberKit.FILE)
+		if not (ok and res) then return false end
+		if type(readfile) == "function" then
+			local ok2, content = pcall(readfile, SaberKit.FILE)
+			if ok2 and content == "" then return false end -- 没有 delfile 时用清空代替删除
+		end
+		return true
+	end
+
+	function SaberKit.markDone()
+		mover.prog.clear("saber")
+		if type(writefile) == "function" then
+			pcall(writefile, SaberKit.FILE, "done|" .. tostring(os.time()))
+		end
+	end
+
+	function SaberKit.deleteFile()
+		mover.prog.clear("saber")
+		if not SaberKit.fileExists() then return end
+		if type(delfile) == "function" then
+			pcall(delfile, SaberKit.FILE)
+		elseif type(writefile) == "function" then
+			pcall(writefile, SaberKit.FILE, "")
+		end
+	end
+
+	-- 物品里(Inventory 清单)或背包/手上有 saber
+	function SaberKit.hasAny()
+		return hasSaber() or hasTool("saber")
+	end
+
+	-- 前置是否已完成: 记录文件在, 或者 Jungle.Final 的门已经打开(Relic 已放好)
+	function SaberKit.prereqDone()
+		local doorOpen = false
+		if type(doorsaber) == "function" then
+			local ok, res = pcall(doorsaber)
+			doorOpen = ok and res == true
+		end
+		if doorOpen then
+			if not SaberKit.fileExists() then SaberKit.markDone() end
+			return true
+		end
+		return SaberKit.fileExists()
+	end
+
+	-- 服务器里 Saber Expert 是否已经刷新(活着)
+	function SaberKit.bossUp()
+		local ok, res = pcall(function() return bossIsAlive(findBossModel("Saber Expert", false)) end)
+		return ok and res == true
+	end
+
+	-- 记录文件还在、但背包/物品里已经有 saber 了: 删掉记录文件
+	task.spawn(function()
+		while true do
+			task.wait(10)
+			if SaberKit.fileExists() then
+				local ok, has = pcall(SaberKit.hasAny)
+				if ok and has then SaberKit.deleteFile() end
+			end
+		end
+	end)
+
+	mover.runSteps = function(tag, steps, alive, progressKey)
+			local startAt = 1
+			if progressKey then
+				local saved = mover.prog.read(progressKey)
+				if saved > 0 and saved < #steps then
+					startAt = saved + 1
+					showToast(tag .. ": 读取进度, 已完成 " .. saved .. " 步, 从第 " .. startAt .. " 步继续")
+				end
+			end
+			for i = startAt, #steps do
+				local step = steps[i]
 				if not alive() then return end
 				showToast(tag .. ": 第 " .. i .. " / " .. #steps .. " 步")
 
@@ -5968,28 +6188,21 @@ if isFarmGame then
 				end
 				if step.torch then
 					task.wait(0.4)
-					if not equipTorch() then
-						showToast(tag .. ": 背包里找不到 Torch")
-					end
+					equipTorch()
 					task.wait(0.4)
 				end
 				if step.relic then
 					task.wait(0.4)
-					if not equipRelic() then
-						showToast(tag .. ": 背包里找不到 Relic")
-					end
+					equipRelic()
 					task.wait(0.4)
 				end
 				if step.cup then
 					task.wait(0.4)
-					if not equipCup() then
-						showToast(tag .. ": 背包里找不到 Cup")
-					end
+					equipCup()
 				end
 				if step.key then
 					task.wait(0.4)
 					if not equipByName("key") then
-						showToast(tag .. ": 背包里找不到 Key")
 						return false
 					end
 				end
@@ -6018,23 +6231,64 @@ if isFarmGame then
 					local untilTime = os.clock() + step.wait
 					while alive() and os.clock() < untilTime do task.wait(0.1) end
 				end
+				-- 这一步做完了: 把进度写进文件(中途被关掉的这一步不算完成)
+				if not alive() then return end
+				if progressKey then mover.prog.write(progressKey, i) end
 			end
+		if progressKey then mover.prog.clear(progressKey) end
 		return true
 	end
 
 	-- 获得saber / 二海前置 / 三海前置 共用:
-	-- 等级够了就直接去做, 发育开着也不用管(会自动暂停发育); 同时开多个就一个一个排队做
+	-- 1) 等级没到: 先继续原功能(刷等照常刷), 到了要求等级才开始
+	-- 2) 同时有多个到了等级: 按优先度排队, 获得saber > 二海前置 > 三海前置, 一个做完再做下一个
+	-- 3) 做的时候把刷等关掉(暂停), 全部做完后自动重新开启, 从任务结束的地方直接飞去刷怪区域继续
+	shared.WindowUI_seaQueue = shared.WindowUI_seaQueue or {}
+	shared.WindowUI_jobBusy = function()
+		return (shared.WindowUI_seaRunning ~= nil) or (next(shared.WindowUI_seaQueue) ~= nil)
+	end
+	-- 切换开关时只打断自己的移动, 不能把别的任务正在走的路清掉
+	shared.WindowUI_stopMove = function(label)
+		if not shared.WindowUI_seaRunning or shared.WindowUI_seaOwner == label then
+			mover.target = nil
+			mover.facing = nil
+		end
+	end
 	local function startJob(alive, needLevel, label)
 		if (getLevel() or 0) < needLevel then
 			showToast(label .. ": 到" .. needLevel .. "级后自动开始, 先继续原来的功能")
 			while alive() and (getLevel() or 0) < needLevel do task.wait(2) end
 		end
-		while alive() and shared.WindowUI_seaRunning do task.wait(1) end
+		if not alive() then return false end
+		local q = shared.WindowUI_seaQueue
+		local myPr = ({ ["获得saber"] = 1, ["二海前置"] = 2, ["三海前置"] = 3 })[label] or 9
+		local ticket = {}
+		q[ticket] = myPr
+		local function mustWait()
+			if shared.WindowUI_seaRunning then return true end
+			for t, pr in pairs(q) do
+				if t ~= ticket and pr < myPr then return true end
+			end
+			return false
+		end
+		if mustWait() then
+			showToast(label .. ": 已到等级, 前面还有任务在做, 排队等待")
+			while alive() and mustWait() do task.wait(0.2) end
+		end
+		q[ticket] = nil
 		if not alive() then return false end
 		shared.WindowUI_seaRunning = true
+		shared.WindowUI_seaOwner = label
 		if mover.setRip then mover.setRip(false) end
 		if mover.stopItems then mover.stopItems() end
-		if shared.WindowUI_pauseFarm then shared.WindowUI_pauseFarm() end
+		if shared.WindowUI_pauseFarm then shared.WindowUI_pauseFarm(label) end
+		showToast(label .. ": 已到等级, 开始做")
+		local t0 = os.clock()
+		while alive() and os.clock() - t0 < 1.5 do task.wait(0.1) end
+		if not alive() then
+			shared.WindowUI_seaRunning = nil
+			return false
+		end
 		return true
 	end
 
@@ -6042,14 +6296,14 @@ if isFarmGame then
 	local saberBtn
 	saberBtn, setSaberSwitch = addToggle(shared.WindowUI_questPage, "获得saber", false, function(state)
 		saberToken += 1
-		mover.target = nil
-		mover.facing = nil
+		shared.WindowUI_stopMove("获得saber")
 		if not state then
 			if setAutoAttack then setAutoAttack(false) end
 			if setBringNpc then setBringNpc(false) end
 			return
 		end
-		if hasSaber() then
+		if SaberKit.hasAny() then
+			SaberKit.deleteFile()
 			showToast("背包里已有saber")
 			task.defer(function() setSaberSwitch(false) end)
 			return
@@ -6058,12 +6312,41 @@ if isFarmGame then
 		local function alive() return myToken == saberToken end
 
 		task.spawn(function()
-			if not startJob(alive, 200, "获得saber") then return end
-			local done = mover.runSteps("获得saber", SABER_STEPS, alive)
-			shared.WindowUI_seaRunning = nil
-			if not alive() then return end
-			if done then showToast("获得saber: 流程完成") end
-			setSaberSwitch(false)
+			-- A) 前置还没完成: 先走 获得saber前置, 做完写记录文件
+			if not SaberKit.prereqDone() then
+				if not startJob(alive, 200, "获得saber") then return end
+				local done = mover.runSteps("获得saber", SaberKit.PREREQ_STEPS, alive, "saber")
+				shared.WindowUI_seaRunning = nil
+				if not alive() then return end
+				if not done then setSaberSwitch(false) return end
+				SaberKit.markDone()
+			end
+
+			-- B) 前置已完成: Saber Expert 没刷新就先继续原功能(不占用也不暂停), 刷新了就去打
+			local lastToast = 0
+			while alive() do
+				if SaberKit.bossUp() then
+					if not startJob(alive, 200, "获得saber") then return end
+					mover.runSteps("获得saber", SaberKit.BOSS_STEPS, alive)
+					shared.WindowUI_seaRunning = nil
+					if not alive() then return end
+					-- 打完等 saber 到手(背包或物品里有)
+					local t0 = os.clock()
+					while alive() and not SaberKit.hasAny() and os.clock() - t0 < 10 do task.wait(1) end
+					if not alive() then return end
+					if SaberKit.hasAny() then
+						SaberKit.deleteFile()
+						showToast("获得saber: 已拿到saber, 功能已关闭, 继续原功能")
+						setSaberSwitch(false)
+						return
+					end
+					showToast("获得saber: 还没拿到saber, 继续等 Saber Expert 刷新")
+				elseif os.clock() - lastToast > 60 then
+					lastToast = os.clock()
+					showToast("获得saber: 前置已完成, Saber Expert 还没刷新, 先继续原功能, 刷新后自动去打")
+				end
+				task.wait(2)
+			end
 		end)
 	end)
 	saberBtn.LayoutOrder = 1
@@ -6086,14 +6369,16 @@ if isFarmGame then
 		}
 		sea2Btn, setSea2 = addToggle(shared.WindowUI_questPage, "二海前置", false, function(state)
 			sea2Token += 1
-			mover.target = nil
-			mover.facing = nil
+			shared.WindowUI_stopMove("二海前置")
 			if not state then
 				if setAutoAttack then setAutoAttack(false) end
 				if setBringNpc then setBringNpc(false) end
 				return
 			end
 			if not SEA1_PLACES[game.PlaceId] then
+				if shared.WindowUI_sea == 2 and shared.WindowUI_setFarmSwitch then
+					pcall(shared.WindowUI_setFarmSwitch, true, true)
+				end
 				showToast("已解锁二海")
 				task.defer(function() setSea2(false) end)
 				return
@@ -6119,7 +6404,11 @@ if isFarmGame then
 			local BARTILO_NPC = Vector3.new(-456.29, 73.02, 299.90)
 			local TREVOR_POS = Vector3.new(-339.80, 331.86, 643.84)
 			local PLATES_START = Vector3.new(-1835.65, 10.43, 1679.75)
-			local INDRA_BEGIN = Vector3.new(-1926.79, 12.17, 1739.81)
+			-- King Red Head 的位置 (找不到 NPC 模型时用这个坐标)
+			local KING_RED_HEAD_POS = Vector3.new(-1926.79, 12.17, 1739.81)
+			-- 接完 Bartilo 任务后先飞到这里, 再开始打 Swan Pirate
+			mover.sw = {}
+			mover.sw.SPOT = Vector3.new(937.886108, 87.6374817, 1222.07812)
 			local TREVOR_FRUITS = { "Quake", "Love", "Spider", "Creation", "Sound", "Phoenix", "Blizzard" }
 
 			local function ask(...)
@@ -6134,11 +6423,12 @@ if isFarmGame then
 				local c = player.Character
 				return c and c:FindFirstChild("HumanoidRootPart")
 			end
+			-- 飞行方法和「刷等」的 moveTo 一样: 设目标, 一直等到到达
 			local function goTo(pos, alive)
+				mover.sw.clip(true)
 				mover.target = pos
 				mover.arrived = false
-				local giveUp = os.clock() + 120
-				while alive() and not mover.arrived and os.clock() < giveUp do task.wait(0.1) end
+				while alive() and not mover.arrived do task.wait(0.1) end
 			end
 			local function near(pos, dist)
 				local r = myRoot()
@@ -6159,16 +6449,40 @@ if isFarmGame then
 				end
 				return list
 			end
-			local function pickTrevorFruit()
+			-- 检测背包里有没有 Trevor 要的水果: 跟 webhook 读背包水果是同一个原理 ——
+			-- 先用 shared.WindowUI_itemList (游戏的物品清单), 读不到再用 getInventory;
+			-- 只看类型是 Blox Fruit / Fruit 的物品, 名字统一成小写去掉 fruit/空格/横线再比较
+			function mover.sw.readInventory()
+				local list = shared.WindowUI_itemList and shared.WindowUI_itemList()
+				if list then return list end
 				local inv = ask("getInventory")
+				if type(inv) == "table" and next(inv) ~= nil then return inv end
+				return nil
+			end
+			function mover.sw.fruitKey(raw)
+				if type(raw) ~= "string" then return nil end
+				local k = string.lower(raw)
+				k = string.gsub(k, "fruit", "")
+				k = string.gsub(k, "[%s_%-%(%)]", "")
+				return k
+			end
+			local function pickTrevorFruit()
+				local inv = mover.sw.readInventory()
 				if type(inv) ~= "table" then return nil end
 				local have = {}
 				for _, it in pairs(inv) do
-					if type(it) == "table" and it.Type == "Blox Fruit" and it.Name then have[#have + 1] = it.Name end
+					if type(it) == "table" and it.Name and (it.Type == "Blox Fruit" or it.Type == "Fruit") then
+						local c = tonumber(it.Count) or 1
+						if c > 0 then have[#have + 1] = it.Name end
+					end
 				end
+				-- 按 TREVOR_FRUITS 的顺序挑: 名字是 "Quake" 或 "Quake-Quake" 都算
 				for _, base in ipairs(TREVOR_FRUITS) do
+					local want = mover.sw.fruitKey(base)
+					local want2 = mover.sw.fruitKey(base .. "-" .. base)
 					for _, n in ipairs(have) do
-						if string.find(n, base, 1, true) == 1 then return n end
+						local k = mover.sw.fruitKey(n)
+						if k == want or k == want2 then return n end
 					end
 				end
 				return nil
@@ -6176,11 +6490,152 @@ if isFarmGame then
 			local function questIsSwanPirates()
 				local ok, res = pcall(function()
 					local q = player.PlayerGui.Main.Quest
-					local title = q.Container.QuestTitle.Title.Text
-					return q.Visible and string.find(title, "Swan Pirates", 1, true) ~= nil and string.find(title, "50", 1, true) ~= nil
+					local title = string.lower(q.Container.QuestTitle.Title.Text)
+					return q.Visible and string.find(title, "swan pirate", 1, true) ~= nil
 				end)
 				return ok and res == true
 			end
+
+			-- 刷小怪(Swan Pirate 50只): 跟主刷怪同一套做法 ——
+			-- 名字不分单复数, 飞到最近的怪上方, 到了再开 bring npc + 自动攻击; 没怪就去刷怪点等
+			mover.sw.MOB_H = 15.74
+			mover.sw.kills = 0      -- 已击杀的 Swan Pirate 数量
+			mover.sw.KILL_GOAL = 50
+			mover.sw.clipOn = false
+			-- 飞行时要开 noclip; 记着当前状态, 不重复开关
+			function mover.sw.clip(v)
+				if mover.sw.clipOn == v then return end
+				mover.sw.clipOn = v
+				if setNoclipSwitch then setNoclipSwitch(v) end
+			end
+			-- 任务面板标题里的 "(x/50)", 读得到就用来校对击杀数
+			function mover.sw.panelKills()
+				local ok, x = pcall(function()
+					local q = player.PlayerGui.Main.Quest
+					if not q.Visible then return nil end
+					return tonumber(string.match(q.Container.QuestTitle.Title.Text, "(%d+)%s*/%s*%d+"))
+				end)
+				if ok then return x end
+				return nil
+			end
+			function mover.sw.normN(n)
+				n = string.lower(tostring(n)):gsub("[^%w]", "")
+				return (n:gsub("s$", ""))
+			end
+			function mover.sw.mobRootOf(m)
+				return m and (m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart)
+			end
+			function mover.sw.nearestMob(name)
+				local me = myRoot()
+				if not me then return nil end
+				local wanted = mover.sw.normN(name)
+				-- 先找附近(workspace.Enemies)的怪; 没有就找远处还没刷出来的怪(ReplicatedStorage),
+				-- 这样站在刷怪点附近没怪时, 也会直接飞去最近那只怪的头上, 不会一直呆在原地
+				for _, container in ipairs({ workspace:FindFirstChild("Enemies"), game:GetService("ReplicatedStorage") }) do
+					local best, bestD
+					if container then
+						for _, m in ipairs(container:GetChildren()) do
+							if m:IsA("Model") and mover.sw.normN(m.Name) == wanted and bossIsAlive(m) then
+								local r = mover.sw.mobRootOf(m)
+								if r then
+									local d = (r.Position - me.Position).Magnitude
+									if not bestD or d < bestD then best, bestD = m, d end
+								end
+							end
+						end
+					end
+					if best then return best end
+				end
+				return nil
+			end
+			function mover.sw.spawnPosOf(name)
+				local me = myRoot()
+				local origin = workspace:FindFirstChild("_WorldOrigin")
+				local spawns = origin and origin:FindFirstChild("EnemySpawns")
+				if not spawns then return nil end
+				local wanted = mover.sw.normN(name)
+				local best, bestD
+				for _, v in ipairs(spawns:GetChildren()) do
+					if string.find(mover.sw.normN(v.Name), wanted, 1, true) then
+						local ok, p = pcall(function()
+							if v:IsA("BasePart") then return v.Position end
+							return v:GetPivot().Position
+						end)
+						if ok and p then
+							local d = me and (p - me.Position).Magnitude or 0
+							if not bestD or d < bestD then best, bestD = p, d end
+						end
+					end
+				end
+				return best and (best + Vector3.new(0, mover.sw.MOB_H, 0)) or nil
+			end
+			-- 打小怪: 只用「刷等」的飞行方式 ——
+			-- 开 noclip, 飞到怪头上(+mover.sw.MOB_H), 到了记下当时高度, 之后不会往下掉; 到了才开 bring npc
+			function mover.sw.farmMob(name, alive, shouldStop)
+				local wanted = mover.sw.normN(name)
+				shared.WindowUI_bringOnly = function(e) return mover.sw.normN(e.Name) == wanted end
+				pcall(equipMelee)
+				mover.sw.clip(true)
+				if setAutoAttack then setAutoAttack(true) end
+				-- 记杀了多少只: 给场上每只同名怪挂 Died 事件, 死一只 +1, 并写进进度文件
+				local hooked = setmetatable({}, { __mode = "k" })
+				local function hookKills()
+					local enemies = workspace:FindFirstChild("Enemies")
+					if not enemies then return end
+					for _, m in ipairs(enemies:GetChildren()) do
+						if m:IsA("Model") and not hooked[m] and mover.sw.normN(m.Name) == wanted then
+							local hum = m:FindFirstChildOfClass("Humanoid")
+							if hum and hum.Health > 0 then
+								hooked[m] = true
+								hum.Died:Connect(function()
+									mover.sw.kills += 1
+									mover.prog.write("swan", mover.sw.kills, game.JobId)
+								end)
+							end
+						end
+					end
+				end
+				local current, lastPos, floorY
+				local waiting = false
+				while alive() and not shouldStop() do
+					hookKills()
+					if not (current and bossIsAlive(current)) then
+						current = mover.sw.nearestMob(name)
+						floorY = nil
+						if current then
+							waiting = false
+							mover.arrived = false
+						end
+					end
+					local r = mover.sw.mobRootOf(current)
+					if current and r then
+						local ty = r.Position.Y + mover.sw.MOB_H
+						if floorY and ty < floorY then ty = floorY end
+						lastPos = Vector3.new(r.Position.X, ty, r.Position.Z)
+						mover.target = lastPos
+						if mover.arrived and not floorY then
+							local myr = myRoot()
+							if myr then floorY = myr.Position.Y end
+						end
+						if setBringNpc then setBringNpc(mover.arrived == true) end
+					else
+						if setBringNpc then setBringNpc(false) end
+						if not waiting then
+							local p = lastPos or mover.sw.spawnPosOf(name)
+							if p then
+								waiting = true
+								mover.target = p
+								mover.arrived = false
+							end
+						end
+					end
+					task.wait(0.1)
+				end
+				if setBringNpc then setBringNpc(false) end
+				if setAutoAttack then setAutoAttack(false) end
+				shared.WindowUI_bringOnly = nil
+			end
+
 			local function findPlate()
 				local ok, plates = pcall(function() return workspace.Map.Dressrosa.BartiloPlates end)
 				if not ok or not plates then return nil end
@@ -6229,28 +6684,125 @@ if isFarmGame then
 				local function say(msg)
 					if os.clock() - lastToast > 10 then lastToast = os.clock() showToast("三海前置: " .. msg) end
 				end
+
+				-- 三海前置 分成 7 部, 每做完一部就把"已完成的部数"写进进度文件
+				local STAGE_NAMES = {
+					"接任务 + 打 Swan Pirate(50只)", "打 Jeremy", "踩地板机关", "给 Trevor 水果",
+					"打 Don Swan", "打 rip_indra", "传送去三海",
+				}
+				local function stageOf(bart, trevor, zq, zou)
+					if trevor == 0 and zq == 1 and zou == 0 then return 7 end
+					if bart ~= 3 then
+						if bart == 0 then return 1 end
+						if bart == 1 then return 2 end
+						if bart == 2 then return 3 end
+						return nil
+					end
+					if trevor ~= 0 then return 4 end
+					if not zq then return 5 end
+					if zq == 0 then return 6 end
+					return nil
+				end
+				local savedDone = mover.prog.read("sea3")
+				if savedDone > 0 and savedDone < #STAGE_NAMES then
+					showToast("三海前置: 读取进度, 已完成 " .. savedDone .. " 部, 从第 " .. (savedDone + 1) .. " 部「" .. STAGE_NAMES[savedDone + 1] .. "」继续")
+				end
+				local lastStage = nil
+				mover.sw.kills = mover.prog.read("swan", game.JobId)
+				local swanStarted = false
+				local swanSpotDone = false
+
+				-- rip_indra 打死后的动画还在播吗: 至少等 INDRA_ANIM_MIN 秒, 且摄像机回到正常(Custom)才算播完; 最多等 INDRA_ANIM_MAX 秒
+				local INDRA_ANIM_MIN = 5 -- 动画最短时间, 不够就改大
+				local INDRA_ANIM_MAX = 40
+				local function indraAnimBusy()
+					local k = shared.WindowUI_indraKilled
+					if not k then return false end
+					local el = os.clock() - k
+					if el >= INDRA_ANIM_MAX then return false end
+					if el < INDRA_ANIM_MIN then return true end
+					local cam = workspace.CurrentCamera
+					return cam ~= nil and cam.CameraType ~= Enum.CameraType.Custom
+				end
+
 				while alive() do
-					if shared.WindowUI_sea == 3 then return true end
+					if shared.WindowUI_sea == 3 then
+						mover.prog.clear("sea3")
+						return true
+					end
 					local bart = ask("BartiloQuestProgress", "Bartilo")
 					local trevor = ask("TalkTrevor", "1")
 					local zq = ask("ZQuestProgress", "Check")
 					local zou = ask("ZQuestProgress", "Zou")
-					if trevor == 0 and zq == 1 and zou == 0 then
+
+					-- 当前在第几部: 换了一部就把前面已完成的部数写进文件
+					local curStage = stageOf(bart, trevor, zq, zou)
+					if curStage and curStage ~= lastStage then
+						if lastStage == nil and curStage < savedDone + 1 then
+							showToast("三海前置: 游戏里的实际进度比文件靠前的少, 以游戏实际进度为准, 从第 " .. curStage .. " 部开始")
+						end
+						lastStage = curStage
+						if curStage ~= 1 then
+							mover.sw.kills = 0
+							mover.prog.clear("swan")
+							swanStarted = false
+						end
+						mover.prog.write("sea3", curStage - 1)
+						showToast("三海前置: 第 " .. curStage .. " / " .. #STAGE_NAMES .. " 部「" .. STAGE_NAMES[curStage] .. "」")
+					end
+
+					-- 飞行时开 noclip (踩地板那一步自己会临时关掉)
+					if curStage ~= 3 then mover.sw.clip(true) end
+
+					if trevor == 0 and zq == 1 and zou == 0 and not indraAnimBusy() then
 						showToast("三海前置: 传送去三海")
 						ask("TravelZou")
 						task.wait(5)
 						return true
 					elseif bart ~= 3 then
 						if bart == 0 then
-							if questIsSwanPirates() then
-								say("打 Swan Pirate (50只)")
-								huntMob("Swan Pirate", alive)
+							local ui = mover.sw.panelKills()
+							if ui and ui > mover.sw.kills then mover.sw.kills = ui end
+							if mover.sw.kills >= mover.sw.KILL_GOAL then
+								-- 杀满 50 只: 回 Bartilo 那里接第二个任务
+								say("已杀 " .. mover.sw.kills .. " 只, 回去接第二个任务")
+								if not near(BARTILO_NPC, 8) then
+									goTo(BARTILO_NPC, alive)
+								else
+									ask("StartQuest", "BartiloQuest", 2)
+									task.wait(1)
+								end
+							elseif swanStarted or questIsSwanPirates() then
+								-- 任务接了: 一直刷到杀满 50 只, 中途不会再回去接任务
+								if not swanSpotDone then
+									say("先升高 8, 再去刷怪点")
+									local meRoot = myRoot()
+									if meRoot then goTo(meRoot.Position + Vector3.new(0, 8, 0), alive) end
+									goTo(mover.sw.SPOT, alive)
+									swanSpotDone = true
+									if not alive() then return false end
+								end
+								say("打 Swan Pirate (已杀 " .. mover.sw.kills .. " / " .. mover.sw.KILL_GOAL .. ")")
+								local lastCheck = 0
+								mover.sw.farmMob("Swan Pirate", alive, function()
+									local n = mover.sw.panelKills()
+									if n and n > mover.sw.kills then mover.sw.kills = n end
+									if mover.sw.kills >= mover.sw.KILL_GOAL then return true end
+									if os.clock() - lastCheck < 2 then return false end
+									lastCheck = os.clock()
+									local b = ask("BartiloQuestProgress", "Bartilo")
+									return b ~= nil and b ~= 0
+								end)
 							elseif not near(BARTILO_NPC, 8) then
 								say("去接 Bartilo 任务")
 								goTo(BARTILO_NPC, alive)
 							else
 								ask("StartQuest", "BartiloQuest", 1)
+								-- 到 NPC 那里接完任务, 1 秒后就过去打小怪
 								task.wait(1)
+								swanStarted = true
+								swanSpotDone = false
+								showToast("三海前置: 已接任务, 去打 Swan Pirate")
 							end
 						elseif bart == 1 then
 							say("打 Jeremy")
@@ -6266,6 +6818,7 @@ if isFarmGame then
 								else
 									local plate = findPlate()
 									if plate then
+										mover.sw.clip(false)
 										mover.target = nil
 										root.CFrame = plate.CFrame
 										task.wait()
@@ -6304,21 +6857,51 @@ if isFarmGame then
 								ask("LoadFruit", fruit)
 								task.wait(1.5)
 							else
-								showToast("三海前置: 身上和仓库里都没有能给 Trevor 的传说水果, 先放一个进背包")
+								showToast("三海前置: 背包里没有能给 Trevor 的水果 (Quake/Love/Spider/Creation/Sound/Phoenix/Blizzard), 先放一个进背包")
 								task.wait(5)
 							end
 						end
 					elseif not zq then
 						say("打 Don Swan")
 						killBoss("Don Swan", alive)
+					elseif zq == 0 and shared.WindowUI_indraKilled then
+						-- rip_indra 已经打死了: 不再去打/去对话, 等动画播完就直接传送去三海
+						say("rip_indra 已打死, 等动画播完后传送去三海")
+						while alive() and indraAnimBusy() do task.wait(0.5) end
+						if alive() then
+							task.wait(1)
+							showToast("三海前置: 传送去三海")
+							ask("TravelZou")
+							task.wait(5)
+						end
 					elseif zq == 0 then
-						local island = workspace:FindFirstChild("Map") and workspace.Map:FindFirstChild("IndraIsland")
-						local part = island and island:FindFirstChild("Part")
-						local root = myRoot()
-						if part and root and (root.Position - part.Position).Magnitude > 1000 then
-							say("去 Indra 岛开始任务")
-							goTo(INDRA_BEGIN, alive)
-							if near(INDRA_BEGIN, 8) then ask("ZQuestProgress", "Begin") end
+						-- 每次进游戏后第一次轮到打 rip_indra: 先去跟 King Red Head 对话, 对话完再打 rip_indra
+						-- (shared 退出游戏重进就会清空, 所以重进后会再对话一次; 同一局里只对话一次)
+						if not shared.WindowUI_indraTalked then
+							-- 刚死了的话, 先等复活
+							while alive() do
+								local dC = player.Character
+								local dH = dC and dC:FindFirstChildOfClass("Humanoid")
+								if myRoot() and dH and dH.Health > 0 and os.clock() >= (shared.WindowUI_respawnUntil or 0) then break end
+								task.wait(0.5)
+							end
+							say("去跟 King Red Head 对话")
+							local talkPos = KING_RED_HEAD_POS
+							for _, folder in ipairs({ workspace:FindFirstChild("NPCs"), game:GetService("ReplicatedStorage"):FindFirstChild("NPCs") }) do
+								local npc = folder and folder:FindFirstChild("King Red Head")
+								if npc then
+									local okP, pos = pcall(function() return npc:GetPivot().Position end)
+									if okP and pos then talkPos = pos break end
+								end
+							end
+							if not near(talkPos, 8) then
+								goTo(talkPos, alive)
+							end
+							if alive() and near(talkPos, 12) then
+								ask("ZQuestProgress", "Begin")
+								task.wait(1)
+								shared.WindowUI_indraTalked = true
+							end
 						else
 							say("打 rip_indra")
 							killBoss("rip_indra", alive)
@@ -6334,9 +6917,9 @@ if isFarmGame then
 
 		sea3Btn, setSea3 = addToggle(shared.WindowUI_questPage, "三海前置", false, function(state)
 			sea3Token += 1
-			mover.target = nil
-			mover.facing = nil
+			shared.WindowUI_stopMove("三海前置")
 			if not state then
+				mover.sw.clip(false)
 				if setAutoAttack then setAutoAttack(false) end
 				if setBringNpc then setBringNpc(false) end
 				return
@@ -6371,6 +6954,13 @@ if isFarmGame then
 
 	local farmFn
 	farmFn = function(state)
+		if state and not shared.WindowUI_farmInternal and shared.WindowUI_jobBusy and shared.WindowUI_jobBusy() then
+			-- 获得saber/二海前置/三海前置 正在做或等着做: 刷等先不开, 它们全做完后自动开启
+			shared.WindowUI_farmPaused = os.clock()
+			shared.WindowUI_farmPausedBy = (shared.WindowUI_seaRunning and shared.WindowUI_seaOwner) or "前置任务"
+			farmToken += 1
+			return
+		end
 		if not shared.WindowUI_farmInternal then shared.WindowUI_farmPaused = nil end
 		farmToken += 1
 		mover.target = nil
@@ -6674,7 +7264,6 @@ if isFarmGame then
 						if not alive() then return end
 						if setAutoAttack then setAutoAttack(true) end
 					elseif alive() then
-						showToast("刷等: 接任务失败，检查任务名和等级")
 						task.wait(3)
 					end
 				else
@@ -6711,10 +7300,15 @@ if isFarmGame then
 	local _, setFarmSwitch = addToggle(farmPage, "刷等", false, farmFn)
 	shared.WindowUI_setFarmSwitch = setFarmSwitch
 
-	shared.WindowUI_pauseFarm = function()
+	shared.WindowUI_pauseFarm = function(by)
 		local st = shared.WindowUI_toggleStates or {}
-		if not st["发育/刷等"] or shared.WindowUI_farmPaused then return end
+		if not st["发育/刷等"] then return end
+		if shared.WindowUI_farmPaused then
+			if by then shared.WindowUI_farmPausedBy = by end
+			return
+		end
 		shared.WindowUI_farmPaused = os.clock()
+		shared.WindowUI_farmPausedBy = by
 		shared.WindowUI_farmInternal = true
 		pcall(farmFn, false)
 		shared.WindowUI_farmInternal = nil
@@ -6730,7 +7324,7 @@ if isFarmGame then
 					if not st["发育/刷等"] then
 						shared.WindowUI_farmPaused = nil
 					else
-						local busy = (shared.WindowUI_coreFighting or shared.WindowUI_raidOn or shared.WindowUI_shopActive or shared.WindowUI_seaRunning) and true or false
+						local busy = (shared.WindowUI_coreFighting or shared.WindowUI_raidOn or shared.WindowUI_shopActive or shared.WindowUI_seaRunning or (shared.WindowUI_seaQueue and next(shared.WindowUI_seaQueue) ~= nil)) and true or false
 						for _, k in ipairs(PRIORITY_KEYS) do if st[k] then busy = true end end
 						for _, k in ipairs(shared.WindowUI_itemJobKeys or {}) do if st[k] then busy = true end end
 						if not busy then
@@ -6738,6 +7332,8 @@ if isFarmGame then
 							shared.WindowUI_farmInternal = true
 							pcall(farmFn, true)
 							shared.WindowUI_farmInternal = nil
+							local by = shared.WindowUI_farmPausedBy
+							shared.WindowUI_farmPausedBy = nil
 						end
 					end
 				end
@@ -7208,7 +7804,6 @@ if isFarmGame then
 								if setAutoAttack then setAutoAttack(false) end
 								if setBringNpc then setBringNpc(false) end
 								for _, k in ipairs(saved) do pcall(setJob, k, true) end
-								showToast(#saved > 0 and "自动工厂: 工厂打完了，继续原来的功能" or "自动工厂: 工厂打完了")
 								if os.clock() - fightStart < 3 and bossIsAlive(findBossModel("Core", false)) then
 									task.wait(10)
 								end
@@ -7780,7 +8375,45 @@ if isFarmGame then
 			end
 			return set
 		end
-		local function buyAndCompare(getSet, invokeBuy)
+		local LEGEND_SWORDS = { "Shisui", "Saddi", "Wando" }
+		local function findSwordName(v, depth)
+			depth = depth or 0
+			if depth > 3 then return nil end
+			local t = type(v)
+			if t == "string" then
+				local low = string.lower(v)
+				for _, n in ipairs(LEGEND_SWORDS) do
+					if string.find(low, string.lower(n), 1, true) then return n end
+				end
+			elseif t == "table" then
+				for k, x in pairs(v) do
+					local r = findSwordName(k, depth + 1) or findSwordName(x, depth + 1)
+					if r then return r end
+				end
+			end
+			return nil
+		end
+		local function swordNameFromNpc(npc)
+			if not npc then return nil end
+			for _, v in pairs(npc:GetAttributes()) do
+				local r = findSwordName(v)
+				if r then return r end
+			end
+			for _, o in ipairs(npc:GetDescendants()) do
+				local r
+				if o:IsA("ProximityPrompt") then
+					r = findSwordName(o.ObjectText) or findSwordName(o.ActionText)
+				elseif o:IsA("TextLabel") or o:IsA("TextButton") then
+					r = findSwordName(o.Text)
+				elseif o:IsA("StringValue") then
+					r = findSwordName(o.Value)
+				end
+				r = r or findSwordName(o.Name)
+				if r then return r end
+			end
+			return nil
+		end
+		local function buyAndCompare(getSet, invokeBuy, nameOf)
 			local before = getSet()
 			local ok, res = pcall(invokeBuy)
 			if not ok then return nil end
@@ -7791,12 +8424,13 @@ if isFarmGame then
 				if not before[name] then new[#new + 1] = name end
 			end
 			if #new > 0 then return "bought", table.concat(new, ", ") end
-			return "owned"
+			return "owned", nameOf and nameOf(res) or nil
 		end
 		local DEALERS = {
 			{ key = "Auto Buy Legendary Sword", npc = "Legendary Sword Dealer", label = "传说剑",
-				buy = function()
-					return buyAndCompare(swordSet, function() return CommF:InvokeServer("LegendarySwordDealer", "2") end)
+				buy = function(npc)
+					return buyAndCompare(swordSet, function() return CommF:InvokeServer("LegendarySwordDealer", "2") end,
+						function(res) return findSwordName(res) or swordNameFromNpc(npc) end)
 				end },
 			{ key = "Auto Buy Haki Color", npc = "Barista Cousin", label = "武装色颜色",
 				buy = function()
@@ -7848,17 +8482,26 @@ if isFarmGame then
 						if Settings[d.key] ~= true then
 							st.state, st.missingSince, st.tries = "wait", nil, nil
 						elseif st.state == "wait" and not st.buying then
-							if findDealerNpc(d.npc) then
+							local dealerNpc = findDealerNpc(d.npc)
+							if dealerNpc then
 								st.missingSince = nil
 								st.buying = true
 								task.spawn(function()
-									local ok, kind, names = pcall(d.buy)
+									local ok, kind, names = pcall(d.buy, dealerNpc)
 									if ok and kind == "bought" then
 										st.state = "done"
-										showToast("已购买 " .. d.label .. ": " .. tostring(names))
+										if d.key == "Auto Buy Legendary Sword" then
+											showToast("已购买传说剑（" .. tostring(names) .. "）")
+										else
+											showToast("已购买 " .. d.label .. ": " .. tostring(names))
+										end
 									elseif ok and kind == "owned" then
 										st.state = "done"
-										showToast("已有 " .. d.label .. "，继续换服")
+										if d.key == "Auto Buy Legendary Sword" then
+											showToast("已有（" .. tostring(names or "传说剑") .. "）无法购买")
+										else
+											showToast("已有 " .. d.label .. "，继续换服")
+										end
 									else
 										st.tries = (st.tries or 0) + 1
 										if st.tries >= BUY_TRIES then
@@ -7872,7 +8515,11 @@ if isFarmGame then
 								st.missingSince = st.missingSince or os.clock()
 								if os.clock() - st.missingSince >= NO_NPC_WAIT then
 									st.state = "absent"
-									showToast("自动买" .. d.label .. ": 这个服没有 " .. d.npc)
+									if d.key == "Auto Buy Legendary Sword" then
+										showToast("没找到隐藏商人的npc")
+									else
+										showToast("自动买" .. d.label .. ": 这个服没有 " .. d.npc)
+									end
 								end
 							end
 						end
@@ -9842,7 +10489,7 @@ end
 		local function travel(arg)
 			local remotes = ReplicatedStorage:FindFirstChild("Remotes")
 			local cf = remotes and remotes:FindFirstChild("CommF_")
-			if not cf then showToast("找不到 CommF_") return end
+			if not cf then return end
 			local ok, err = pcall(function() return cf:InvokeServer(arg) end)
 			if not ok then warn("[WindowUI] 传送 remote failed: " .. tostring(err)) end
 		end
@@ -10011,7 +10658,6 @@ if isFarmGame then
 			local args = table.pack(...)
 			local cf = commF()
 			if not cf then
-				showToast("找不到 CommF_")
 				return false
 			end
 			local ok, res = pcall(function() return cf:InvokeServer(table.unpack(args, 1, args.n)) end)
@@ -10074,7 +10720,7 @@ if isFarmGame then
 			task.spawn(function()
 				local remotes = ReplicatedStorage:FindFirstChild("Remotes")
 				local redeem = remotes and remotes:FindFirstChild("Redeem")
-				if not redeem then showToast("找不到 Redeem") return end
+				if not redeem then return end
 				for _, code in ipairs(REDEEM_CODES) do
 					pcall(function() redeem:InvokeServer(code) end)
 					task.wait(0.1)
@@ -10381,7 +11027,6 @@ if isFarmGame then
 				:InvokeServer({ Context = "Purchase", BoxName = "ZiolesGacha" })
 		end)
 		if not ok then
-			showToast("抽果失败")
 			return
 		end
 		if response ~= nil then
@@ -11371,7 +12016,7 @@ if isFarmGame then
 						if now - lastTeleportTime < TELEPORT_COOLDOWN then task.wait(TELEPORT_COOLDOWN - (now - lastTeleportTime)) end
 						lastTeleportTime = tick()
 						showToast("换服: 正在进入 " .. string.sub(target, 1, 8) .. "...")
-						if not doTeleport(target) then showToast("换服失败，换一个服务器再试") end
+						doTeleport(target)
 						local deadline = os.clock() + HOP_TELEPORT_WAIT
 						while alive() and game.JobId == startJob and os.clock() < deadline do task.wait(0.1) end
 					else
