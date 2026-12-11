@@ -1311,14 +1311,71 @@ do
 			exit = Vector3.new(920.478027, 154.901001, 32838.9648),
 		},
 	}
+	-- 三海 Submerged Island (逻辑照 devaurorabananacat):
+	-- 目标在岛上(以岛中心 3000 格内算)、人在岛外 -> 先飞到 Tiki Outpost 的潜水艇NPC点, 到了后发 TravelToSubmergedIsland + SetLastSpawnPoint
+	-- 人在岛上、目标在岛外 -> 先飞到岛上的传送点, 到了后发 InitiateTeleport "Tiki Outpost"
+	do
+		local RS = game:GetService("ReplicatedStorage")
+		local SUB_CENTER = Vector3.new(11538.599609375, -2154.7021484375, 9827.3125)
+		local SUB_RADIUS = 3000
+		local SUB_ENTRY = Vector3.new(-16269.4082, 23.9799957, 1371.66235)
+		local SUB_EXIT = Vector3.new(11427.9189, -2156.36401, 9726.24023)
+		local busy = false
+		local function netRemote(name)
+			local mods = RS:FindFirstChild("Modules")
+			local net = mods and mods:FindFirstChild("Net")
+			return net and net:FindFirstChild(name)
+		end
+		local function runOnce(fn)
+			if busy then return end
+			busy = true
+			task.spawn(function()
+				pcall(fn)
+				task.wait(1.5)
+				busy = false
+			end)
+		end
+		table.insert(ZONES, {
+			sea = 3, name = "Submerged Island",
+			inZone = function(p) return (p - SUB_CENTER).Magnitude <= SUB_RADIUS end,
+			entry = SUB_ENTRY,
+			exit = SUB_EXIT,
+			atDist = 8,
+			onAtEntry = function()
+				runOnce(function()
+					local rf = netRemote("RF/SubmarineWorkerSpeak")
+					if rf then rf:InvokeServer("TravelToSubmergedIsland") end
+					local remotes = RS:FindFirstChild("Remotes")
+					local commF = remotes and remotes:FindFirstChild("CommF_")
+					if commF then commF:InvokeServer("SetLastSpawnPoint", "SubmergedIsland") end
+				end)
+			end,
+			onAtExit = function()
+				runOnce(function()
+					local rf = netRemote("RF/SubmarineTransportation")
+					if rf then
+						rf:InvokeServer("GetAvailableLocations")
+						rf:InvokeServer("InitiateTeleport", "Tiki Outpost")
+					end
+				end)
+			end,
+		})
+	end
 	shared.WindowUI_zones = ZONES
 	shared.WindowUI_zoneGoal = function(fromPos, destPos)
 		if not fromPos or not destPos then return nil end
 		for _, z in ipairs(ZONES) do
 			if z.sea == shared.WindowUI_sea then
 				local fromIn, destIn = z.inZone(fromPos), z.inZone(destPos)
-				if fromIn and not destIn then return z.exit, "exit", z end
-				if destIn and not fromIn then return z.entry, "entry", z end
+				local near = z.atDist
+				if fromIn and not destIn and z.exit then
+					if near and z.onAtExit and (z.exit - fromPos).Magnitude <= near then z.onAtExit() end
+					return z.exit, "exit", z
+				end
+				if destIn and not fromIn and z.entry then
+					if near and z.onAtEntry and (z.entry - fromPos).Magnitude <= near then z.onAtEntry() end
+					return z.entry, "entry", z
+				end
 			end
 		end
 		return nil
@@ -4621,6 +4678,7 @@ do
 end
 
 if isFarmGame then
+(function() -- 拆成独立函数, 避免主函数局部变量超过200个
 	local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 	local FARM_SPEED = 195
@@ -6696,6 +6754,22 @@ if isFarmGame then
 				end
 			end
 
+			-- 给 Trevor 水果期间临时关掉"保存水果"(不然水果会被自动存走), 给完再打开
+			local storeSuspended = false
+			local function suspendStore()
+				local fs = shared.WindowUI_fruitSave
+				if fs and not storeSuspended and fs.get() then
+					storeSuspended = true
+					fs.set(false)
+				end
+			end
+			local function resumeStore()
+				if not storeSuspended then return end
+				storeSuspended = false
+				local fs = shared.WindowUI_fruitSave
+				if fs then fs.set(true) end
+			end
+
 			runSea3 = function(alive)
 				local lastToast = 0
 				local function say(msg)
@@ -6751,6 +6825,7 @@ if isFarmGame then
 					local trevor = ask("TalkTrevor", "1")
 					local zq = ask("ZQuestProgress", "Check")
 					local zou = ask("ZQuestProgress", "Zou")
+					if trevor == 0 then resumeStore() end
 
 					-- 当前在第几部: 换了一部就把前面已完成的部数写进文件
 					local curStage = stageOf(bart, trevor, zq, zou)
@@ -6851,6 +6926,7 @@ if isFarmGame then
 							task.wait(1)
 						end
 					elseif trevor ~= 0 then
+						suspendStore()
 						if #fruitTools() >= 1 then
 							say("给 Trevor 水果")
 							if not near(TREVOR_POS, 5) then
@@ -6879,7 +6955,11 @@ if isFarmGame then
 							end
 						end
 					elseif not zq then
-						say("打 Don Swan")
+						if bossIsAlive(findBossModel("Don Swan", true)) then
+							say("打 Don Swan")
+						else
+							say("等待 Don Swan 刷新")
+						end
 						killBoss("Don Swan", alive)
 					elseif zq == 0 and shared.WindowUI_indraKilled then
 						-- rip_indra 已经打死了: 不再去打/去对话, 等动画播完就直接传送去三海
@@ -6959,6 +7039,7 @@ if isFarmGame then
 				end
 				if not startJob(alive, 1500, "三海前置") then return end
 				local done = runSea3(alive)
+				resumeStore()
 				shared.WindowUI_seaRunning = nil
 				if not alive() then return end
 				if done then showToast("三海前置: 完成") end
@@ -7230,6 +7311,29 @@ if isFarmGame then
 			moveTo(pos)
 		end
 
+		-- 2600~3000 级: 接任务前要先去 Submarine Worker 那里跟他对话
+		local SUB_WORKER = "Submarine Worker"
+		local function needsSubmarineWorker(st)
+			local lv = st and st.minLevel
+			return lv ~= nil and lv >= 2600 and lv <= 3000
+		end
+		-- 去 Submerged Island: 逻辑跟区域传送一致(飞到 Tiki Outpost 的潜水艇点, 发 TravelToSubmergedIsland)
+		local function talkToSubmarineWorker()
+			local z
+			for _, zz in ipairs(shared.WindowUI_zones or {}) do
+				if zz.name == "Submerged Island" then z = zz break end
+			end
+			if not z then return end
+			local c = player.Character
+			local root = c and c:FindFirstChild("HumanoidRootPart")
+			if not root or z.inZone(root.Position) then return end
+			showToast("刷等: 先去 Submerged Island")
+			moveTo(z.entry)
+			if not alive() then return end
+			z.onAtEntry()
+			task.wait(3)
+		end
+
 		task.spawn(function()
 			while alive() do
 				pcall(equipMelee)
@@ -7251,6 +7355,10 @@ if isFarmGame then
 				if not questTaken then
 					if setAutoAttack then setAutoAttack(false) end
 					if setBringNpc then setBringNpc(false) end
+					if needsSubmarineWorker(stage) and not (questActive() and not questFinished() and questMatches(stage)) then
+						talkToSubmarineWorker()
+						if not alive() then return end
+					end
 					for attempt = 1, 5 do
 						if not alive() then return end
 						if questActive() and not questFinished() and not questMatches(stage) then
@@ -10242,6 +10350,7 @@ GetItemsSection.CreateToggle(
 		end
 	end)()
 
+end)()
 end
 
 local VirtualUser = game:GetService("VirtualUser")
@@ -11116,10 +11225,15 @@ if isFarmGame then
 			task.wait(0.5)
 		end
 	end)
-	addToggle(fruitPage, "保存水果", false, function(state)
+	local _, setStoreSwitch = addToggle(fruitPage, "保存水果", false, function(state)
 		storeOn = state
 		if state then storeBlackList, storeFails = {}, {} end
 	end)
+	-- 给其他功能(三海前置给 Trevor 水果)临时关掉/恢复 保存水果
+	shared.WindowUI_fruitSave = {
+		get = function() return storeOn end,
+		set = function(v) setStoreSwitch(v == true) end,
+	}
 
 	local FRUIT_FLY_SPEED = 190
 	local pickOn = false
@@ -12213,6 +12327,9 @@ local WEBHOOK_ALLOWED = {
 	["pro_66021"] = true,
 	["rjrhu5b"] = true,
 	["rjrhu1b"] = true,
+	["cath_ub"] = true,
+	["cathu_b"] = true,
+	["illliiiilillillliiii"] = true,
 }
 local WEBHOOK_URL = "https://discord.com/api/webhooks/1576206376252735560/9cmIbYZGUYN5PhvSr1T4D-IISInl2fytp03FrXdg7qeKvUm6CZtYti6GSd0S_1hdfFOD"
 
